@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+from clients import JobAlreadyRunning
 from core import BucketId
 from jobs.sentinel.extract import (
     EXTRACTION_PIPELINE_VERSION,
@@ -42,11 +43,13 @@ class BackfillReport:
 
     failed: list[BucketId] = field(default_factory=list)  # exception : run `failed`
     partial: list[BucketId] = field(default_factory=list)  # tuile(s) illisible(s)
+    # Un autre run tient la clé (`JobAlreadyRunning`) : mois non confirmé, à relancer.
+    running: list[BucketId] = field(default_factory=list)
 
     @property
     def to_retry(self) -> list[BucketId]:
         """Mois incomplets : relancer la même commande ne refait que ceux-là."""
-        return sorted(self.failed + self.partial)
+        return sorted(self.failed + self.partial + self.running)
 
 
 def backfill_sentinel(
@@ -89,6 +92,16 @@ def backfill_sentinel(
                 source_version=source_version,
                 **extract_kwargs,
             )
+        except JobAlreadyRunning:
+            report.running.append(bucket)
+            logger.warning(
+                "sentinel backfill month running elsewhere",
+                extra={
+                    "event": "sentinel.backfill_month_running",
+                    "context": {**log_ctx, "bucket": bucket},
+                },
+            )
+            continue
         except Exception as e:  # frontière d'orchestration : un mois ne bloque pas les autres
             report.failed.append(bucket)
             logger.exception(
@@ -117,6 +130,7 @@ def backfill_sentinel(
                 "n_to_retry": len(report.to_retry),
                 "failed": report.failed,
                 "partial": report.partial,
+                "running": report.running,
             },
         },
     )

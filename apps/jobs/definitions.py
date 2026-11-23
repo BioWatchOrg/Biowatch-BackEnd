@@ -169,7 +169,8 @@ def _run_backfill_sentinel(args: Namespace) -> None:
         raise SystemExit(
             f"backfill_sentinel : {len(report.to_retry)} mois à relancer "
             f"(échec : {', '.join(report.failed) or 'aucun'} ; "
-            f"incomplets : {', '.join(report.partial) or 'aucun'}).\n"
+            f"incomplets : {', '.join(report.partial) or 'aucun'} ; "
+            f"en cours ailleurs : {', '.join(report.running) or 'aucun'}).\n"
             f"Pour ne relancer que ceux-là : uv run biowatch-jobs backfill_sentinel "
             f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(report.to_retry)}"
         )

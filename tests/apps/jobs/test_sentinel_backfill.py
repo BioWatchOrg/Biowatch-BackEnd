@@ -1,6 +1,7 @@
 """Tests for jobs.sentinel.backfill."""
 
 import pytest
+from clients import JobAlreadyRunning
 
 from jobs.sentinel import BackfillReport, backfill_sentinel, month_range
 
@@ -76,9 +77,36 @@ def test_backfill_reports_partial_months():
     assert report.to_retry == ["2016-02"]
 
 
-def test_to_retry_merges_failed_and_partial_in_order():
-    report = BackfillReport(failed=["2019-07"], partial=["2016-02", "2020-01"])
-    assert report.to_retry == ["2016-02", "2019-07", "2020-01"]
+def test_to_retry_merges_failed_partial_and_running_in_order():
+    report = BackfillReport(failed=["2019-07"], partial=["2016-02", "2020-01"], running=["2018-03"])
+    assert report.to_retry == ["2016-02", "2018-03", "2019-07", "2020-01"]
+
+
+def test_backfill_reports_months_running_elsewhere_and_continues():
+    """Un autre run tient ce mois : ni échec ni succès, à relancer ; les autres mois passent."""
+    done = []
+
+    def extract(**kw):
+        if kw["bucket"] == "2016-02":
+            raise JobAlreadyRunning("k")
+        done.append(kw["bucket"])
+        return "success"
+
+    report = backfill_sentinel("idf", month_range("2016-01", "2016-03"), 8, extract=extract)
+    assert report.running == ["2016-02"]
+    assert report.failed == []
+    assert report.to_retry == ["2016-02"]
+    assert done == ["2016-01", "2016-03"]
+
+
+def test_backfill_all_months_running_elsewhere_still_needs_retry():
+    def extract(**kw):
+        raise JobAlreadyRunning("k")
+
+    report = backfill_sentinel("idf", month_range("2016-01", "2016-03"), 8, extract=extract)
+    assert report.running == ["2016-01", "2016-02", "2016-03"]
+    assert report.failed == []
+    assert report.to_retry == ["2016-01", "2016-02", "2016-03"]
 
 
 def test_backfill_targeted_months_only():
