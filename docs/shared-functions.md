@@ -85,7 +85,11 @@ packages (voir CLAUDE.md, "Documentation").
   **lecture ou écriture hors job**.
 - `job_run(job_name, scope, idempotency_key, bucket_id=None, engine=None) -> (RunContext, Session)`
   (context manager) — enveloppe un job avec traçabilité (`job_runs`), idempotence et session
-  gérée. Lève `JobAlreadySucceeded` si déjà exécuté avec succès (à catcher pour skip). Marque
+  gérée. Lève `JobAlreadySucceeded` si déjà exécuté avec succès (à catcher pour skip) et
+  `JobAlreadyRunning` si un run de la même clé tourne réellement (verrou advisory PostgreSQL
+  tenu pendant tout le run, libéré par PostgreSQL si le process meurt, no-op hors PostgreSQL) :
+  ne pas l'avaler dans le job, le CLI la traduit en exit 75. Un run resté `running` sans verrou
+  est un run mort, repris. Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.
@@ -120,7 +124,7 @@ packages (voir CLAUDE.md, "Documentation").
   UPDATE` en masse sur la PK du modèle. **Seule façon d'écrire/mettre à jour** dans une table
   métier (jamais d'`INSERT` manuel). Chunké automatiquement sous la limite de bind params
   PostgreSQL.
-- `JobAlreadySucceeded`, `RunContext` (dataclass), `Base` (déclarative base ORM).
+- `JobAlreadySucceeded`, `JobAlreadyRunning` (exceptions de `job_run`), `RunContext` (dataclass), `Base` (déclarative base ORM).
 - Modèles ORM (`clients.db.models`, source de vérité du schéma) : `ZonesHex`,
   `SatelliteFeaturesByZone`, `OsmFeaturesByZone`, `ProtectedAreasByZone`,
   `SpeciesFeaturesByZone`, `StressScoreByZone`, `JobRun`, `JobRunZoneError`.
