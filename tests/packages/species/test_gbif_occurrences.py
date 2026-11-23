@@ -12,7 +12,7 @@ import shapely
 from sqlalchemy import create_engine, delete, func, select
 
 import species.gbif_occurrences as gbif_occurrences
-from clients import GbifApiError, JobAlreadySucceeded, SpeciesOccurrencesRaw
+from clients import GbifApiError, JobAlreadyRunning, JobAlreadySucceeded, SpeciesOccurrencesRaw
 
 GOLDEN_AOI = "idf"
 
@@ -596,3 +596,17 @@ def test_update_gbif_occurrences_new_run_when_resolution_changes(monkeypatch):
         )
 
     assert runs == 2  # different resolution -> different idempotency_key -> both ran
+
+
+def test_update_gbif_occurrences_lets_already_running_propagate(monkeypatch):
+    """Un run de la même clé tourne ailleurs : l'exception remonte (jusqu'au CLI), pas de skip muet."""
+
+    @contextmanager
+    def fake_job_run(*args, idempotency_key="", **kwargs):
+        raise JobAlreadyRunning(idempotency_key)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(gbif_occurrences, "job_run", fake_job_run)
+
+    with pytest.raises(JobAlreadyRunning):
+        gbif_occurrences.update_gbif_occurrences(GOLDEN_AOI)

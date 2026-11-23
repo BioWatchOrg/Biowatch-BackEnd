@@ -13,6 +13,7 @@ import logging
 import os
 
 import pytest
+from clients import JobAlreadyRunning
 from core import ENV_VAR
 
 import jobs.cli as cli
@@ -591,3 +592,24 @@ def test_backfill_sentinel_exits_non_zero_with_retry_command(monkeypatch):
     message = str(exc.value)
     assert "incomplets : 2016-02" in message and "échec : 2019-07" in message
     assert "--months 2016-02,2019-07" in message
+
+
+def test_already_running_exits_75_and_logs_a_warning(monkeypatch, project_root, capsys):
+    """Un autre run tient la clé : sortie 75 (EX_TEMPFAIL) + WARNING, jamais un traceback."""
+
+    def fake_run(_args):
+        raise JobAlreadyRunning("k1")
+
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    (project_root / ".env.dev").write_text("")
+    monkeypatch.setattr(cli, "get_jobs", lambda: _fake_job(fake_run))
+    monkeypatch.setattr("sys.argv", ["biowatch-jobs", "fake_job"])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+    events = [
+        e for e in _json_events(capsys.readouterr().out) if e["event"] == "cli.already_running"
+    ]
+    assert [(e["level"], e["context"]["idempotency_key"]) for e in events] == [("WARNING", "k1")]

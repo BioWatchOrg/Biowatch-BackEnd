@@ -88,6 +88,7 @@ def _snapshot(engine, key: str):
     """(statut, started_at, nb d'erreurs de zone) de la ligne `job_runs` de `key`."""
     with get_sessionmaker(engine)() as session:
         run = session.scalar(select(JobRun).where(JobRun.idempotency_key == key))
+        assert run is not None
         n_errors = session.scalar(
             select(func.count())
             .select_from(JobRunZoneError)
