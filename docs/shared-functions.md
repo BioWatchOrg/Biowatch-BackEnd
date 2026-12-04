@@ -92,9 +92,11 @@ packages (voir CLAUDE.md, "Documentation").
   est un run mort, repris. L'exclusion est **au mieux** : si la connexion du verrou tombe en
   plein run, le verrou est perdu, le run continue et finit `success` ; c'est seulement détecté
   à la libération et journalisé en ERROR (`job.lock_release_error` / `job.lock_lost`). Les
-  keepalives TCP rendent le cas improbable **sur l'engine de `get_engine()` uniquement** : un
-  appelant qui passe son propre `engine` doit le créer avec des keepalives (voir
-  `_KEEPALIVE_ARGS`, `clients.db.session`). Marque
+  keepalives TCP réduisent le risque d'une coupure par NAT / pare-feu, **sur l'engine de
+  `get_engine()` uniquement** : un appelant qui passe son propre `engine` doit le créer avec
+  `connect_args=KEEPALIVE_CONNECT_ARGS` (`clients.db.session`). Ils **ne protègent pas** d'un
+  tunnel SSH dont le tronçon distant tombe : ajouter `-o ServerAliveInterval=30 -o
+  ExitOnForwardFailure=yes` à la commande `ssh -L`. Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.
@@ -116,7 +118,8 @@ packages (voir CLAUDE.md, "Documentation").
   n'existe pas.
 - `get_engine(echo=False) -> Engine` / `get_sessionmaker(engine=None) -> sessionmaker` —
   construction de l'engine SQLAlchemy depuis les variables d'env (`DATABASE_URL` ou
-  `POSTGRES_*`), mise en cache (`lru_cache`), keepalives TCP activés sur PostgreSQL. Lève `DatabaseConfigError` (variable
+  `POSTGRES_*`), mise en cache (`lru_cache`), keepalives TCP activés sur PostgreSQL (`KEEPALIVE_CONNECT_ARGS`, réutilisable pour un engine
+  maison passé à `job_run`). Lève `DatabaseConfigError` (variable
   manquante, URL illisible) ou sa sous-classe `DatabaseEnvMismatchError` (nom de base sans
   le suffixe `_<env>` — contrôlé sur le nom réellement ouvert, `?dbname=` compris). Ces
   erreurs ne contiennent jamais d'URL ni de mot de passe ; le CLI les logge en WARNING

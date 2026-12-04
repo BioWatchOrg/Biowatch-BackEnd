@@ -56,3 +56,18 @@ sudo systemd-run --wait --collect --unit=biowatch-osm-import-manual \
 
 Le job est idempotent : relancer un import déjà réussi ne fait rien. Un schéma laissé par un
 import qui a planté est supprimé puis réimporté au retry.
+
+### Code de sortie 75 : « déjà en cours » (#102)
+
+Deux exécutions simultanées de la même clé (timer + `osm_import_snapshot` manuel de la même
+région, deux backfills...) sont refusées par un verrou advisory PostgreSQL : la seconde sort en
+**75** après un WARNING `cli.already_running` (clé d'idempotence dans le champ
+`idempotency_key`), sans toucher au run en cours. Les unités déclarent `SuccessExitStatus=75` :
+l'unité n'est pas marquée « failed », ce n'est pas une erreur.
+
+- Si le timer tombe pendant un import manuel de la **région qu'il avait choisie**, rien n'est
+  importé ce mois-là (les autres régions ne sont pas essayées avant le mois suivant).
+- Un run bloqué qui garde son verrou fait sortir tous les déclenchements suivants en 75 :
+  l'unité reste verte. Si un mois semble manquer, chercher les `cli.already_running` répétés :
+  `journalctl -u biowatch-osm-import.service | grep cli.already_running`, puis le run bloqué
+  (`SELECT * FROM job_runs WHERE status = 'running'`).

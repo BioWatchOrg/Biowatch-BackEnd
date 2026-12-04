@@ -25,7 +25,7 @@
 
 - Run qui échoue (exception) ou saute (`JobAlreadySucceeded`) : le verrou doit être libéré, sinon la reprise suivante est bloquée (Task 1).
 - Second run refusé alors que le premier a déjà des erreurs de zone : ni statut, ni `started_at`, ni erreurs touchés (Task 1).
-- Backfill dont **tous** les mois tournent ailleurs : `to_retry` non vide, donc code de sortie ≠ 0 (Task 3).
+- Backfill dont **tous** les mois tournent ailleurs : sortie 75, pas 1 ; `running` n'est pas dans `to_retry`, qui se réinjecte dans `months=` (Task 3, révisé après la revue).
 - `generate_h3_grid` / `update_gbif_occurrences` ne doivent pas avaler `JobAlreadyRunning` : elle doit atteindre le CLI (Task 2).
 - `osm_import_scheduled` : `JobAlreadyRunning` ne doit pas être loguée comme `region_failed` (Task 4).
 
@@ -87,7 +87,7 @@ git commit -m "feat: advisory lock in job_run against concurrent runs of the sam
 
 **Interfaces:**
 - Consumes: `clients.JobAlreadyRunning` (Task 1).
-- Produces: `EXIT_ALREADY_RUNNING: int = 75` dans `jobs.cli`.
+- Produces: `EXIT_ALREADY_RUNNING: int = 75`. Après la revue, la constante vit dans `jobs/exit_codes.py` (importée par `cli` et `definitions`, pour éviter un import circulaire) ; `jobs.cli.EXIT_ALREADY_RUNNING` reste accessible.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_cli.py`, `test_already_running_exits_75_and_logs_a_warning` : même montage que les tests `main` existants (`monkeypatch.setattr(cli, "get_jobs", lambda: _fake_job(run))`, `project_root`, `capsys`) avec un `run` qui lève `JobAlreadyRunning("k1")`. `pytest.raises(SystemExit)` ; `_exit_status(exc.value) == 75` ; parmi `_json_events(capsys.readouterr().out)`, un event `cli.already_running` de niveau `WARNING` portant `idempotency_key == "k1"`.
@@ -116,7 +116,9 @@ git commit -m "feat: exit 75 with a WARNING when a job is already running"
 
 ---
 
-### Task 3: Le backfill range les mois « en cours ailleurs » dans `to_retry`
+### Task 3: Le backfill signale à part les mois « en cours ailleurs » (`running`)
+
+> Révisé après la revue de code : la version initiale de cette tâche rangeait `running` dans `to_retry` et sortait en 1. Rejouer un mois qu'un autre run traite entre de nouveau en collision, donc `to_retry` = `sorted(failed + partial)`, `running` est signalé à part, et le backfill sort en 75 s'il ne reste que des mois `running` (1 s'il reste des échecs / incomplets).
 
 **Files:**
 - Modify: `apps/jobs/sentinel/backfill.py`, `apps/jobs/definitions.py` (`_run_backfill_sentinel`)
@@ -124,12 +126,13 @@ git commit -m "feat: exit 75 with a WARNING when a job is already running"
 
 **Interfaces:**
 - Consumes: `clients.JobAlreadyRunning`.
-- Produces: `BackfillReport.running: list[BucketId]` ; `to_retry` = `sorted(failed + partial + running)`.
+- Produces: `BackfillReport.running: list[BucketId]` ; `to_retry` = `sorted(failed + partial)` (sans `running`).
 
 - [ ] **Step 1: Write the failing tests**
   - `test_backfill_reports_months_running_elsewhere_and_continues` : `extract` lève `JobAlreadyRunning("k")` pour `"2016-02"` ; plage `2016-01..2016-03` ; `report.running == ["2016-02"]`, `report.failed == []`, les deux autres mois sont traités.
-  - `test_backfill_all_months_running_elsewhere_still_needs_retry` : tous les mois lèvent ; `report.to_retry == ["2016-01", "2016-02", "2016-03"]`.
-  - Mettre à jour `test_to_retry_merges_failed_and_partial_in_order` : ajouter `running=["2018-03"]` et vérifier l'ordre trié.
+  - `test_backfill_all_months_running_elsewhere_is_not_a_retry` : tous les mois lèvent ; `report.running` les contient tous, `report.to_retry == []`.
+  - `test_to_retry_merges_failed_and_partial_in_order_and_leaves_running_out` : avec `running=["2018-03"]`, `to_retry` reste trié et ne contient pas ce mois.
+  - `test_cli.py` : seuls des mois `running` → sortie 75 ; échec + `running` → sortie 1, commande suggérée sans le mois `running`.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -137,7 +140,7 @@ Run: `uv run pytest tests/apps/jobs/test_sentinel_backfill.py -v`
 Expected: FAIL (`running` n'existe pas ; `JobAlreadyRunning` est comptée comme `failed`).
 
 - [ ] **Step 3: Implement**
-  Dans `backfill.py` : champ `running` sur `BackfillReport` (commentaire : un autre run tient la clé, mois non confirmé), inclus dans `to_retry` ; dans la boucle, `except JobAlreadyRunning:` **avant** `except Exception`, qui ajoute le mois à `report.running` et loggue un WARNING `sentinel.backfill_month_running` ; ajouter `running` au contexte du log de fin. Dans `definitions.py`, le message de `SystemExit` du backfill ajoute « en cours ailleurs : ... ».
+  Dans `backfill.py` : champ `running` sur `BackfillReport` (commentaire : un autre run tient la clé, mois non confirmé), **exclu** de `to_retry` ; dans la boucle, `except JobAlreadyRunning:` **avant** `except Exception`, qui ajoute le mois à `report.running` et loggue un WARNING `sentinel.backfill_month_running` ; ajouter `running` au contexte du log de fin. Dans `definitions.py`, le message de `SystemExit` du backfill ajoute « en cours ailleurs : ... ».
 
 - [ ] **Step 4: Run tests to verify they pass**
 

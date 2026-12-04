@@ -89,7 +89,9 @@ Choix fait par l'assistant (délégué par l'utilisateur) : approche 1.
   sortie 75 s'il ne reste que des mois `running`.
 - Revue du 2026-12 : le verrou est **au mieux** (connexion perdue en cours de run = verrou perdu,
   détecté à la libération, ERROR `job.lock_lost` / `job.lock_release_error`) ; keepalives TCP
-  sur l'engine de `get_engine()` uniquement.
+  sur l'engine de `get_engine()` uniquement (`KEEPALIVE_CONNECT_ARGS`). Ils ne couvrent pas un
+  tunnel SSH dont le tronçon distant tombe (`ServerAliveInterval` / `ExitOnForwardFailure`).
+- `EXIT_ALREADY_RUNNING` vit dans `apps/jobs/exit_codes.py` (importée par `cli` et `definitions`).
 
 **`apps/jobs/pipelines/osm_import.py`**
 
