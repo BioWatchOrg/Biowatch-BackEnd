@@ -108,13 +108,18 @@ def _build_database_url() -> str:
 
 # Keepalives TCP (paramètres libpq) : la connexion qui tient le verrou advisory de
 # `job_run` reste inactive pendant tout un run (jusqu'à plusieurs heures). Sans
-# keepalive, un NAT ou un tunnel SSH peut l'abandonner en silence, et PostgreSQL
-# libère alors le verrou alors que le run continue. Ici : première sonde après 60 s
-# d'inactivité, puis toutes les 10 s ; connexion déclarée morte après 5 sondes sans
-# réponse (~110 s). Les sondes maintiennent aussi vivantes les entrées NAT.
-# Ne s'applique qu'à l'engine de `get_engine()` : un engine passé à `job_run` doit
-# les reprendre (`connect_args=_KEEPALIVE_ARGS`).
-_KEEPALIVE_ARGS: dict[str, int] = {
+# keepalive, un NAT ou un pare-feu qui oublie les connexions inactives peut l'abandonner
+# en silence, et PostgreSQL libère alors le verrou alors que le run continue. Ici :
+# première sonde après 60 s d'inactivité, puis toutes les 10 s ; connexion déclarée morte
+# après 5 sondes sans réponse (~110 s). Les sondes maintiennent aussi vivantes les entrées NAT.
+#
+# Limites :
+# - Connexion directe seulement. Dans un tunnel `ssh -L`, les sondes sont reçues par le
+#   bout local du tunnel : si le tronçon distant tombe, elles restent sans effet.
+#   Pour un tunnel, ajouter `-o ServerAliveInterval=30 -o ExitOnForwardFailure=yes`.
+# - Ne s'applique qu'à l'engine de `get_engine()` : un engine passé à `job_run` doit
+#   les reprendre (`connect_args=KEEPALIVE_CONNECT_ARGS`).
+KEEPALIVE_CONNECT_ARGS: dict[str, int] = {
     "keepalives": 1,
     "keepalives_idle": 60,
     "keepalives_interval": 10,
@@ -125,7 +130,7 @@ _KEEPALIVE_ARGS: dict[str, int] = {
 def _connect_args(url: str) -> dict[str, int]:
     """Arguments de connexion du driver : keepalives sur PostgreSQL, rien ailleurs."""
     if make_url(url).get_backend_name() == "postgresql":
-        return dict(_KEEPALIVE_ARGS)
+        return dict(KEEPALIVE_CONNECT_ARGS)
     return {}
 
 

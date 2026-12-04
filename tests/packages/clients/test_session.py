@@ -4,9 +4,9 @@ import pytest
 from clients.db.session import (
     DatabaseConfigError,
     DatabaseEnvMismatchError,
+    KEEPALIVE_CONNECT_ARGS,
     _build_database_url,
     _connect_args,
-    _KEEPALIVE_ARGS,
     get_engine,
     get_sessionmaker,
 )
@@ -188,8 +188,9 @@ def test_get_engine_is_memoized(clean_env):
 def test_get_engine_enables_tcp_keepalives_on_postgresql(clean_env):
     """Connexion inactive pendant un long run (verrou de `job_run`) : keepalives TCP actifs.
 
-    Sans eux, un NAT / tunnel SSH peut couper la connexion en silence et le verrou
-    advisory (#102) est perdu sans que personne ne le voie.
+    Sans eux, un NAT ou un pare-feu peut couper la connexion en silence et le verrou
+    advisory (#102) est perdu sans que personne ne le voie. Ne couvre pas un tunnel SSH
+    dont le tronçon distant tombe (voir `KEEPALIVE_CONNECT_ARGS`).
     """
     seen: dict = {}
 
@@ -200,7 +201,7 @@ def test_get_engine_enables_tcp_keepalives_on_postgresql(clean_env):
     clean_env.setattr("clients.db.session.create_engine", fake_create_engine)
     clean_env.setenv("DATABASE_URL", "postgresql+psycopg://u:p@example:5432/biowatch_dev")
     get_engine()
-    assert seen["connect_args"] == _KEEPALIVE_ARGS
+    assert seen["connect_args"] == KEEPALIVE_CONNECT_ARGS
     assert seen["connect_args"]["keepalives"] == 1
 
 

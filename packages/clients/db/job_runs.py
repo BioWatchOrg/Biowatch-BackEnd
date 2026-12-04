@@ -255,10 +255,12 @@ def job_run(
     cut, NAT timeout), PostgreSQL frees the lock and a second run of the same key can
     start while this one keeps writing. Nothing stops this run: it is only detected at
     release, logged at ERROR (`job.lock_release_error` / `job.lock_lost`), and the run
-    still ends `success` / `partial` as usual. TCP keepalives make the drop unlikely,
-    but only on the engine built by `get_engine()`: a caller passing its own `engine`
-    must create it with `connect_args=clients.db.session._KEEPALIVE_ARGS` (or its own
-    keepalives), otherwise its lock connection has no mitigation.
+    still ends `success` / `partial` as usual. TCP keepalives reduce the risk of a drop
+    caused by a NAT / firewall forgetting an idle connection, but only on the engine built
+    by `get_engine()`: a caller passing its own `engine` must create it with
+    `connect_args=clients.db.session.KEEPALIVE_CONNECT_ARGS`. They do not help through an
+    SSH tunnel (`ssh -L`) whose remote leg drops: the local end keeps answering the probes.
+    Use `-o ServerAliveInterval=30 -o ExitOnForwardFailure=yes` on the tunnel.
 
     Set `run.output_ref` inside the block to record what the run produced (e.g.
     a schema name); it is persisted with the `success` / `partial` status.
