@@ -13,6 +13,7 @@ import logging
 import os
 
 import pytest
+from clients import JobAlreadyRunning
 from core import ENV_VAR
 
 import jobs.cli as cli
@@ -512,6 +513,17 @@ def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
     assert seen["io_threads"] == 16
 
 
+def test_update_gbif_occurrences_dispatches_the_aoi(monkeypatch):
+    """La sous-commande transmet `--aoi` à `update_gbif_occurrences`."""
+    import jobs.definitions as definitions
+
+    seen = {}
+    monkeypatch.setattr(definitions, "update_gbif_occurrences", lambda **kw: seen.update(kw))
+    args = build_parser().parse_args(["update_gbif_occurrences", "--aoi", "idf"])
+    args._run(args)
+    assert seen == {"aoi_label": "idf"}
+
+
 def test_extract_sentinel_explicit_bucket(monkeypatch):
     import jobs.definitions as definitions
 
@@ -660,3 +672,50 @@ def test_backfill_sentinel_exits_non_zero_with_retry_command(monkeypatch):
     message = str(exc.value)
     assert "incomplets : 2016-02" in message and "échec : 2019-07" in message
     assert "--months 2016-02,2019-07" in message
+
+
+def test_backfill_sentinel_only_running_months_exits_75_not_1(monkeypatch):
+    """Seuls des mois « en cours ailleurs » : pas un échec, même code que le job unique (75)."""
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport(running=["2016-02", "2016-03"]))
+    args = _backfill_args("--from", "2016-01", "--to", "2016-03")
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+
+
+def test_backfill_sentinel_failure_plus_running_exits_1_and_hint_excludes_running(monkeypatch):
+    """Un vrai échec reste un échec (1) ; la commande suggérée ne rejoue pas le mois en cours."""
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport(failed=["2019-07"], running=["2020-01"]))
+    args = _backfill_args("--from", "2016-01", "--to", "2020-12")
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == 1
+    message = str(exc.value)
+    assert "en cours ailleurs : 2020-01" in message
+    assert "--months 2019-07" in message
+    assert "--months 2019-07,2020-01" not in message
+
+
+def test_already_running_exits_75_and_logs_a_warning(monkeypatch, project_root, capsys):
+    """Un autre run tient la clé : sortie 75 (EX_TEMPFAIL) + WARNING, jamais un traceback."""
+
+    def fake_run(_args):
+        raise JobAlreadyRunning("k1")
+
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    (project_root / ".env.dev").write_text("")
+    monkeypatch.setattr(cli, "get_jobs", lambda: _fake_job(fake_run))
+    monkeypatch.setattr("sys.argv", ["biowatch-jobs", "fake_job"])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+    events = [
+        e for e in _json_events(capsys.readouterr().out) if e["event"] == "cli.already_running"
+    ]
+    assert [(e["level"], e["context"]["idempotency_key"]) for e in events] == [("WARNING", "k1")]

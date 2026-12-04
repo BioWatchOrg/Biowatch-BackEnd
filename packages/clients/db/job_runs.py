@@ -4,7 +4,10 @@ Ready-made helpers around the `job_runs` / `job_run_zone_errors` tables.
 Implements the idempotence contract from CLAUDE.md:
 - a deterministic idempotency_key identifies a unit of work;
 - a run already in `success` is skipped (raises `JobAlreadySucceeded`);
-- a run in `failed` / `partial` / `running` is retried (reused);
+- a run in `failed` / `partial` / `running` is retried (reused), unless another run of
+  the same key is alive: a PostgreSQL advisory lock, held for the whole run, then makes
+  `job_run` raise `JobAlreadyRunning` without touching the existing run (a `running` row
+  with no lock holder is a dead run: it is resumed);
 - normal completion marks `success`, or `partial` if per-zone errors were
   recorded during the block; an exception marks `failed`, records the error and
   re-raises;
@@ -12,18 +15,19 @@ Implements the idempotence contract from CLAUDE.md:
 """
 
 import datetime
+import hashlib
 import logging
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from sqlalchemy import Engine, delete, func, select
+from sqlalchemy import Engine, delete, func, select, text
 from sqlalchemy.orm import Session
 
 from ..logs import run_id_var
 from .models import JobRun, JobRunZoneError
-from .session import get_sessionmaker, session_scope
+from .session import get_engine, get_sessionmaker, session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,18 @@ class JobAlreadySucceeded(Exception):
         super().__init__(f"Job already succeeded for idempotency_key={idempotency_key}")
 
 
+class JobAlreadyRunning(Exception):
+    """Raised by `job_run` when another run holds the lock of this idempotency_key.
+
+    Not a failure and not a success: the work is being done elsewhere right now.
+    The existing `job_runs` row is left untouched.
+    """
+
+    def __init__(self, idempotency_key: str):
+        self.idempotency_key = idempotency_key
+        super().__init__(f"Job already running for idempotency_key={idempotency_key}")
+
+
 @dataclass
 class RunContext:
     """Handle on the active run, yielded by `job_run`."""
@@ -58,6 +74,69 @@ class RunContext:
 
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
+
+
+# Préfixe du hash : évite toute collision avec d'autres usages de verrous advisory.
+_LOCK_NAMESPACE = "biowatch:job_run:"
+
+
+def _advisory_key(idempotency_key: str) -> int:
+    """Clé de verrou advisory (entier signé 64 bits) dérivée de l'idempotency_key."""
+    digest = hashlib.sha256((_LOCK_NAMESPACE + idempotency_key).encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+@contextmanager
+def _run_lock(engine: Engine | None, idempotency_key: str) -> Iterator[None]:
+    """Tient un verrou advisory PostgreSQL pour cette clé pendant tout le run.
+
+    Connexion dédiée en AUTOCOMMIT (aucune transaction ouverte pendant le run).
+    Libération explicite : fermer la connexion ne fait que la rendre au pool, et un
+    verrou de session survit au retour au pool. Hors PostgreSQL (tests SQLite) : no-op.
+    """
+    eng = engine or get_engine()
+    if eng.dialect.name != "postgresql":
+        yield
+        return
+
+    lock_key = _advisory_key(idempotency_key)
+    conn = eng.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        acquired = conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": lock_key}).scalar()
+    except Exception:
+        conn.close()
+        raise
+    if not acquired:
+        conn.close()
+        raise JobAlreadyRunning(idempotency_key)
+    try:
+        yield
+    finally:
+        try:
+            was_held = conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": lock_key}).scalar()
+        except Exception as e:
+            # Connexion cassée : on la jette, PostgreSQL libère alors le verrou. Elle a pu
+            # tomber en cours de run : un autre run de la même clé a pu démarrer entre-temps.
+            conn.invalidate()
+            logger.error(
+                "CLIENTS-DB-job_run : lock release failed, the lock connection was lost",
+                extra={
+                    "idempotency_key": idempotency_key,
+                    "event": "job.lock_release_error",
+                    "context": {"error": str(e)},
+                },
+            )
+        else:
+            if not was_held:
+                # Connexion toujours là mais verrou plus à nous (session recyclée par un
+                # proxy, par exemple) : le run n'était plus protégé.
+                logger.error(
+                    "CLIENTS-DB-job_run : lock was no longer held at release, "
+                    "another run of the same key may have overlapped",
+                    extra={"idempotency_key": idempotency_key, "event": "job.lock_lost"},
+                )
+        finally:
+            conn.close()
 
 
 def _start_run(
@@ -166,6 +245,23 @@ def job_run(
     - exception → the session is **rolled back** (data reverted), then the run is
       marked `failed` with the error message and the exception is re-raised.
 
+    Concurrency: a PostgreSQL advisory lock per idempotency_key is held for the whole
+    run (dedicated autocommit connection, released by PostgreSQL if the process dies).
+    If another run of the same key is alive, `JobAlreadyRunning` is raised **before**
+    any write: callers let it reach the CLI (exit 75) rather than swallowing it. No-op
+    outside PostgreSQL.
+
+    The exclusion is **best-effort**. If the lock connection drops mid-run (SSH tunnel
+    cut, NAT timeout), PostgreSQL frees the lock and a second run of the same key can
+    start while this one keeps writing. Nothing stops this run: it is only detected at
+    release, logged at ERROR (`job.lock_release_error` / `job.lock_lost`), and the run
+    still ends `success` / `partial` as usual. TCP keepalives reduce the risk of a drop
+    caused by a NAT / firewall forgetting an idle connection, but only on the engine built
+    by `get_engine()`: a caller passing its own `engine` must create it with
+    `connect_args=clients.db.session.KEEPALIVE_CONNECT_ARGS`. They do not help through an
+    SSH tunnel (`ssh -L`) whose remote leg drops: the local end keeps answering the probes.
+    Use `-o ServerAliveInterval=30 -o ExitOnForwardFailure=yes` on the tunnel.
+
     Set `run.output_ref` inside the block to record what the run produced (e.g.
     a schema name); it is persisted with the `success` / `partial` status.
 
@@ -173,51 +269,52 @@ def job_run(
     even when the data session rolls back. Both `partial` and `failed` runs are
     retryable (see `get_failed_zones` for targeted retry).
     """
-    run = _start_run(job_name, scope, idempotency_key, bucket_id, engine)
-    # Expose the run_id to every log emitted inside the block (see ContextFilter).
-    run_id_token = run_id_var.set(str(run.run_id))
-    logger.info(
-        "CLIENTS-DB-job_run : run started",
-        extra={"idempotency_key": idempotency_key, "event": "job.start"},
-    )
-    started = _now()
-    session = get_sessionmaker(engine)()
-    try:
-        yield run, session
-        session.commit()
-    except Exception as exc:
-        try:
-            session.rollback()
-            _finish_run(run.run_id, "failed", str(exc), engine)
-        except Exception:
-            logger.exception(
-                "failed to record 'failed' status",
-                extra={"event": "job.status_write_error"},
-            )
-        logger.error(
-            "CLIENTS-DB-job_run : run failed",
-            extra={
-                "idempotency_key": idempotency_key,
-                "event": "job.failed",
-                "duration_ms": int((_now() - started).total_seconds() * 1000),
-            },
-        )
-        raise
-    else:
-        # Per-zone errors recorded during the block downgrade success to partial.
-        status = "partial" if _count_zone_errors(run.run_id, engine) else "success"
-        _finish_run(run.run_id, status, None, engine, output_ref=run.output_ref)
+    with _run_lock(engine, idempotency_key):
+        run = _start_run(job_name, scope, idempotency_key, bucket_id, engine)
+        # Expose the run_id to every log emitted inside the block (see ContextFilter).
+        run_id_token = run_id_var.set(str(run.run_id))
         logger.info(
-            "CLIENTS-DB-job_run : run %s" % status,
-            extra={
-                "idempotency_key": idempotency_key,
-                "event": "job.%s" % status,
-                "duration_ms": int((_now() - started).total_seconds() * 1000),
-            },
+            "CLIENTS-DB-job_run : run started",
+            extra={"idempotency_key": idempotency_key, "event": "job.start"},
         )
-    finally:
-        session.close()
-        run_id_var.reset(run_id_token)
+        started = _now()
+        session = get_sessionmaker(engine)()
+        try:
+            yield run, session
+            session.commit()
+        except Exception as exc:
+            try:
+                session.rollback()
+                _finish_run(run.run_id, "failed", str(exc), engine)
+            except Exception:
+                logger.exception(
+                    "failed to record 'failed' status",
+                    extra={"event": "job.status_write_error"},
+                )
+            logger.error(
+                "CLIENTS-DB-job_run : run failed",
+                extra={
+                    "idempotency_key": idempotency_key,
+                    "event": "job.failed",
+                    "duration_ms": int((_now() - started).total_seconds() * 1000),
+                },
+            )
+            raise
+        else:
+            # Per-zone errors recorded during the block downgrade success to partial.
+            status = "partial" if _count_zone_errors(run.run_id, engine) else "success"
+            _finish_run(run.run_id, status, None, engine, output_ref=run.output_ref)
+            logger.info(
+                "CLIENTS-DB-job_run : run %s" % status,
+                extra={
+                    "idempotency_key": idempotency_key,
+                    "event": "job.%s" % status,
+                    "duration_ms": int((_now() - started).total_seconds() * 1000),
+                },
+            )
+        finally:
+            session.close()
+            run_id_var.reset(run_id_token)
 
 
 def record_zone_error(
