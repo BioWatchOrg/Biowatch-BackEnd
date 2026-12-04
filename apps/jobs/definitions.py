@@ -8,12 +8,14 @@ sous-commande CLI vers une fonction de `packages/*` ou d'un pipeline de
 Importer ce module a pour effet de peupler le registre (`register(...)`).
 """
 
+import logging
 from argparse import ArgumentParser, Namespace
 
 from clients import DEFAULT_IO_THREADS, init_db
 from geo import generate_h3_grid
 from species import update_gbif_occurrences
 
+from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.pipelines.osm_import import osm_import_scheduled, osm_import_snapshot
 from jobs.registry import Job, register
 from jobs.sentinel import (
@@ -23,6 +25,8 @@ from jobs.sentinel import (
     month_range,
     previous_month_bucket,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _configure_generate_h3_grid(parser: ArgumentParser) -> None:
@@ -163,17 +167,31 @@ def _run_backfill_sentinel(args: Namespace) -> None:
         source_version=args.source_version,
         io_threads=args.io_threads,
     )
-    if report.to_retry:
-        # Code de sortie != 0 : visible par systemd / le shell. Relancer la même
-        # commande ne refait que ces mois (les autres sont déjà en success).
+    broken = sorted(report.failed + report.partial)
+    if broken:
+        # Code de sortie 1 : visible par systemd / le shell. Relancer la même
+        # commande ne refait que ces mois (les autres sont déjà en success). Les mois
+        # « en cours ailleurs » sont listés mais pas dans la commande : les rejouer
+        # entrerait de nouveau en collision avec le run qui les traite.
         raise SystemExit(
-            f"backfill_sentinel : {len(report.to_retry)} mois à relancer "
+            f"backfill_sentinel : {len(broken)} mois à relancer "
             f"(échec : {', '.join(report.failed) or 'aucun'} ; "
             f"incomplets : {', '.join(report.partial) or 'aucun'} ; "
             f"en cours ailleurs : {', '.join(report.running) or 'aucun'}).\n"
             f"Pour ne relancer que ceux-là : uv run biowatch-jobs backfill_sentinel "
-            f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(report.to_retry)}"
+            f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(broken)}"
         )
+    if report.running:
+        # Rien en échec : seulement des mois qu'un autre run traite. Même code que le job
+        # unique (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "backfill_sentinel : months running elsewhere, nothing failed",
+            extra={
+                "event": "backfill_sentinel.running_elsewhere",
+                "context": {"aoi": args.aoi, "running": report.running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
 
 
 def _configure_backfill_sentinel(parser: ArgumentParser) -> None:

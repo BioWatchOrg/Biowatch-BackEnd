@@ -26,14 +26,10 @@ from core import (
 )
 
 import jobs.definitions  # noqa: F401  (import pour peupler le registre)
+from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.registry import get_jobs
 
 logger = logging.getLogger(__name__)
-
-# Un autre run de la même clé tourne (`JobAlreadyRunning`) : EX_TEMPFAIL de sysexits.h.
-# Distinct de 1 (échec) et de 0 (fait) : le travail n'est pas fait, quelqu'un d'autre s'en
-# occupe. Une unité systemd qui veut l'ignorer le déclare via `SuccessExitStatus=75`.
-EXIT_ALREADY_RUNNING = 75
 
 
 def build_parser() -> ArgumentParser:
