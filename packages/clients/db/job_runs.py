@@ -249,10 +249,16 @@ def job_run(
     run (dedicated autocommit connection, released by PostgreSQL if the process dies).
     If another run of the same key is alive, `JobAlreadyRunning` is raised **before**
     any write: callers let it reach the CLI (exit 75) rather than swallowing it. No-op
-    outside PostgreSQL. Limit: if that connection drops mid-run (SSH tunnel cut), the
-    lock is lost for the rest of the run and the run itself is unaffected. TCP keepalives
-    (`get_engine`) make that unlikely; it is detected at release and logged at ERROR
-    (`job.lock_release_error` / `job.lock_lost`), not prevented.
+    outside PostgreSQL.
+
+    The exclusion is **best-effort**. If the lock connection drops mid-run (SSH tunnel
+    cut, NAT timeout), PostgreSQL frees the lock and a second run of the same key can
+    start while this one keeps writing. Nothing stops this run: it is only detected at
+    release, logged at ERROR (`job.lock_release_error` / `job.lock_lost`), and the run
+    still ends `success` / `partial` as usual. TCP keepalives make the drop unlikely,
+    but only on the engine built by `get_engine()`: a caller passing its own `engine`
+    must create it with `connect_args=clients.db.session._KEEPALIVE_ARGS` (or its own
+    keepalives), otherwise its lock connection has no mitigation.
 
     Set `run.output_ref` inside the block to record what the run produced (e.g.
     a schema name); it is persisted with the `success` / `partial` status.

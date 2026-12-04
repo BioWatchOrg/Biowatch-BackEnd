@@ -89,9 +89,12 @@ packages (voir CLAUDE.md, "Documentation").
   `JobAlreadyRunning` si un run de la même clé tourne réellement (verrou advisory PostgreSQL
   tenu pendant tout le run, libéré par PostgreSQL si le process meurt, no-op hors PostgreSQL) :
   ne pas l'avaler dans le job, le CLI la traduit en exit 75. Un run resté `running` sans verrou
-  est un run mort, repris. Si la connexion du verrou tombe en plein run (le verrou est alors
-  perdu), c'est détecté à la libération et journalisé en ERROR (`job.lock_release_error` /
-  `job.lock_lost`) ; les keepalives TCP de `get_engine` rendent le cas improbable. Marque
+  est un run mort, repris. L'exclusion est **au mieux** : si la connexion du verrou tombe en
+  plein run, le verrou est perdu, le run continue et finit `success` ; c'est seulement détecté
+  à la libération et journalisé en ERROR (`job.lock_release_error` / `job.lock_lost`). Les
+  keepalives TCP rendent le cas improbable **sur l'engine de `get_engine()` uniquement** : un
+  appelant qui passe son propre `engine` doit le créer avec des keepalives (voir
+  `_KEEPALIVE_ARGS`, `clients.db.session`). Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.

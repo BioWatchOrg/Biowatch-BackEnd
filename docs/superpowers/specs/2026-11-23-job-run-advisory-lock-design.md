@@ -83,8 +83,13 @@ Choix fait par l'assistant (délégué par l'utilisateur) : approche 1.
 **`apps/jobs/sentinel/backfill.py`**
 
 - `extract` peut lever `JobAlreadyRunning` : le mois est ajouté à `BackfillReport.running`
-  (WARNING), le backfill continue. `to_retry` inclut ces mois : le message final et le code de
-  sortie ≠ 0 existants les couvrent.
+  (WARNING), le backfill continue. `to_retry` (échecs + incomplets) **n'inclut pas** ces mois :
+  les rejouer de force entrerait en collision avec le run qui les traite. Sortie 1 s'il reste
+  des échecs / incomplets (les mois `running` sont listés à part, hors commande suggérée) ;
+  sortie 75 s'il ne reste que des mois `running`.
+- Revue du 2026-12 : le verrou est **au mieux** (connexion perdue en cours de run = verrou perdu,
+  détecté à la libération, ERROR `job.lock_lost` / `job.lock_release_error`) ; keepalives TCP
+  sur l'engine de `get_engine()` uniquement.
 
 **`apps/jobs/pipelines/osm_import.py`**
 
@@ -103,8 +108,8 @@ lui-même n'est pas affecté.
   après succès, après exception et après `JobAlreadySucceeded` (une reprise suivante passe).
 - **SQLite** (existants) : inchangés et verts, le verrou est un no-op.
 - **CLI** : `JobAlreadyRunning` → code 75 + log WARNING.
-- **Backfill** : un mois en `JobAlreadyRunning` est dans `report.running` / `to_retry`, les mois
-  suivants sont traités.
+- **Backfill** : un mois en `JobAlreadyRunning` est dans `report.running` (pas dans `to_retry`),
+  les mois suivants sont traités ; exit 75 si seuls des mois `running` restent.
 - **OSM scheduled** : pas de log `region_failed` pour `JobAlreadyRunning`.
 
 ## Documentation

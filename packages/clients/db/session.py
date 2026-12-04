@@ -112,6 +112,8 @@ def _build_database_url() -> str:
 # libère alors le verrou alors que le run continue. Ici : première sonde après 60 s
 # d'inactivité, puis toutes les 10 s ; connexion déclarée morte après 5 sondes sans
 # réponse (~110 s). Les sondes maintiennent aussi vivantes les entrées NAT.
+# Ne s'applique qu'à l'engine de `get_engine()` : un engine passé à `job_run` doit
+# les reprendre (`connect_args=_KEEPALIVE_ARGS`).
 _KEEPALIVE_ARGS: dict[str, int] = {
     "keepalives": 1,
     "keepalives_idle": 60,
