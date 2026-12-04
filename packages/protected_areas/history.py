@@ -1,4 +1,4 @@
-"""Fin de protection (`valid_to`) : report des lignes fermées d'une édition à la suivante.
+"""Fin de protection (`valid_to`) : report des lignes d'une édition à la suivante.
 
 L'INPN ne publie que l'édition courante de chaque archive et ne donne pas de
 date de fin. Une zone couverte dans l'édition précédente et absente de la
@@ -37,7 +37,7 @@ class PreviousRow:
     coverage_ratio: float | None
 
 
-def carry_over_closed_rows(
+def carry_over_rows(
     current: Mapping[H3Cell, ZoneCoverage],
     previous: Sequence[PreviousRow],
     *,
@@ -45,7 +45,11 @@ def carry_over_closed_rows(
     failed_zones: Collection[H3Cell] = (),
     max_closed_share: float = DEFAULT_MAX_CLOSED_SHARE,
 ) -> tuple[list[PreviousRow], int]:
-    """Lignes fermées à écrire avec la nouvelle édition, et nombre de fermetures nouvelles.
+    """Lignes de l'édition précédente à reporter dans la nouvelle, et nombre de fermetures nouvelles.
+
+    Les lignes ouvertes des zones couvertes ne sont pas reportées : `to_area_rows`
+    les écrit à partir de `current`. Tout le reste l'est, pour que la nouvelle
+    `source_version` porte un état complet :
 
     - Ligne déjà fermée dans l'édition précédente : reportée telle quelle, sauf
       si la zone est de nouveau couverte avec le même `valid_from` (même clé
@@ -54,8 +58,9 @@ def carry_over_closed_rows(
       `closed_on` (date de la nouvelle édition), dernière couverture connue.
     - `closed_on=None` (même archive, seul le calcul a changé) : aucune nouvelle
       fermeture, une zone qui disparaît vient alors du calcul et non de la source.
-    - Zone de `failed_zones` (calcul en erreur dans ce run) : jamais fermée, son
-      absence du résultat n'est pas une fin de protection.
+    - Zone de `failed_zones` (calcul en erreur dans ce run) : sa ligne ouverte est
+      reportée telle quelle, jamais fermée. Son absence du résultat n'est pas une
+      fin de protection, et sans report la zone paraîtrait non protégée.
 
     Lève `TooManyClosuresError` si plus de `max_closed_share` des lignes
     ouvertes de l'édition précédente seraient fermées.
@@ -71,7 +76,12 @@ def carry_over_closed_rows(
                 carried.append(row)
             continue
         n_open += 1
-        if covered is not None or closed_on is None or row.zone_id in failed:
+        if covered is not None:
+            continue
+        if row.zone_id in failed:
+            carried.append(row)  # couverture inconnue dans ce run : dernier état connu
+            continue
+        if closed_on is None:
             continue
         n_closed += 1
         carried.append(

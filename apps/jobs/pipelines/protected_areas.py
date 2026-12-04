@@ -44,7 +44,7 @@ from protected_areas import (
     PreviousRow,
     ProtectedAreaType,
     build_source_version,
-    carry_over_closed_rows,
+    carry_over_rows,
     compute_zone_coverage,
     edition_of,
     site_valid_from,
@@ -136,7 +136,7 @@ def _update_one(
             # Même archive que l'édition précédente (seul le calcul a changé) :
             # une zone qui disparaît vient du calcul, pas de la source → pas de fermeture.
             same_archive = previous_version is not None and edition_of(previous_version) == edition
-            closed, n_closed = carry_over_closed_rows(
+            carried, n_closed = carry_over_rows(
                 coverage,
                 [
                     PreviousRow(row.zone_id, row.valid_from, row.valid_to, row.coverage_ratio)
@@ -148,7 +148,7 @@ def _update_one(
             )
             rows = to_area_rows(
                 coverage,
-                closed,
+                carried,
                 area_type=area_type,
                 source_version=source_version,
                 computed_at=datetime.datetime.now(datetime.UTC),
@@ -170,7 +170,7 @@ def _update_one(
                         "n_sites_undated": n_undated,
                         "n_zones_covered": len(coverage),
                         "n_zones_closed": n_closed,
-                        "n_rows_closed_carried": len(closed) - n_closed,
+                        "n_rows_carried": len(carried) - n_closed,
                         "n_zone_errors": len(errors),
                         "duration_ms": round((time.monotonic() - started) * 1000),
                     },
@@ -206,7 +206,7 @@ def update_protected_areas(
         resolution: résolution H3. Par défaut : le `default_res` de l'AOI.
         max_closed_share: part maximale des zones de l'édition précédente
             qu'une nouvelle édition peut fermer (garde-fou, voir
-            `protected_areas.carry_over_closed_rows`). 1 le désactive.
+            `protected_areas.carry_over_rows`). 1 le désactive.
     """
     aoi = load_aoi(aoi_label)  # AOI inconnue : échec avant tout appel réseau
     resolution = resolution if resolution is not None else aoi.default_res

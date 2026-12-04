@@ -11,7 +11,7 @@ from .history import (
     DEFAULT_MAX_CLOSED_SHARE,
     PreviousRow,
     TooManyClosuresError,
-    carry_over_closed_rows,
+    carry_over_rows,
 )
 from .rows import to_area_rows
 from .versions import (
@@ -36,6 +36,6 @@ __all__ = [
     "DEFAULT_MAX_CLOSED_SHARE",
     "PreviousRow",
     "TooManyClosuresError",
-    "carry_over_closed_rows",
+    "carry_over_rows",
     "to_area_rows",
 ]

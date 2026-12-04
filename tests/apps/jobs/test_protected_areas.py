@@ -217,6 +217,35 @@ def test_zone_errors_make_the_run_partial(inpn, fake_db, monkeypatch):
     assert fake_db["zone_errors"] == [zones[1]]
 
 
+def test_a_zone_in_error_keeps_its_previous_open_row(inpn, fake_db, monkeypatch):
+    """Run partial : la zone en erreur reste protégée dans la nouvelle source_version."""
+    zones = _zones()
+    created = datetime.date(2009, 10, 22)
+    inpn.editions = {"reserve": EDITION_3}
+    inpn.sites = {"reserve": [_site_on(zones[0])]}
+    previous = [
+        SimpleNamespace(zone_id=zones[0], valid_from=created, valid_to=None, coverage_ratio=1.0),
+        SimpleNamespace(zone_id=zones[1], valid_from=created, valid_to=None, coverage_ratio=0.5),
+    ]
+    monkeypatch.setattr(
+        job,
+        "previous_protected_area_rows",
+        lambda session, *args: (build_source_version("reserve", EDITION_2), previous),
+    )
+
+    def coverage_with_error(zone_geoms, sites):
+        from protected_areas import ZoneCoverage
+
+        return {zones[0]: ZoneCoverage(1.0, created)}, {zones[1]: "GEOS a refusé la géométrie"}
+
+    monkeypatch.setattr(job, "compute_zone_coverage", coverage_with_error)
+
+    assert job.update_protected_areas(AOI, ["reserve"], resolution=RES) == {"reserve": "partial"}
+    written = {row["zone_id"]: (row["valid_to"], row["coverage_ratio"]) for row in fake_db["rows"]}
+    assert written == {zones[0]: (None, 1.0), zones[1]: (None, 0.5)}
+    assert fake_db["output_refs"][-1]["n_closed"] == 0
+
+
 def test_a_broken_database_config_stops_the_job(inpn, monkeypatch):
     inpn.editions = {"natura2000": EDITION_1, "reserve": EDITION_3}
 
@@ -405,6 +434,6 @@ def test_too_many_closures_error_is_what_fails_the_run(inpn, fake_db, monkeypatc
     def refuse(*args, **kwargs):
         raise TooManyClosuresError("trop de fermetures")
 
-    monkeypatch.setattr(job, "carry_over_closed_rows", refuse)
+    monkeypatch.setattr(job, "carry_over_rows", refuse)
     assert job.update_protected_areas(AOI, ["reserve"], resolution=RES) == {"reserve": "failed"}
     assert fake_db["rows"] == []

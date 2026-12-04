@@ -7,7 +7,7 @@ from protected_areas import (
     PreviousRow,
     TooManyClosuresError,
     ZoneCoverage,
-    carry_over_closed_rows,
+    carry_over_rows,
     to_area_rows,
 )
 
@@ -26,16 +26,16 @@ def _covered(valid_from=D1990, ratio=0.4):
 
 
 def test_first_import_closes_nothing():
-    assert carry_over_closed_rows({"z1": _covered()}, [], closed_on=EDITION_2) == ([], 0)
+    assert carry_over_rows({"z1": _covered()}, [], closed_on=EDITION_2) == ([], 0)
 
 
 def test_zone_still_covered_is_not_carried_over():
-    carried = carry_over_closed_rows({"z1": _covered()}, [_open("z1")], closed_on=EDITION_2)
+    carried = carry_over_rows({"z1": _covered()}, [_open("z1")], closed_on=EDITION_2)
     assert carried == ([], 0)
 
 
 def test_zone_no_longer_covered_is_closed_at_the_new_edition_date():
-    carried, n_closed = carry_over_closed_rows(
+    carried, n_closed = carry_over_rows(
         {"z1": _covered()}, [_open("z1"), _open("z2", D2005, 0.75)], closed_on=EDITION_2
     )
     assert carried == [
@@ -46,7 +46,7 @@ def test_zone_no_longer_covered_is_closed_at_the_new_edition_date():
 
 def test_already_closed_rows_are_carried_from_edition_to_edition():
     closed = PreviousRow("z2", D2005, EDITION_1, 0.75)
-    carried, n_closed = carry_over_closed_rows({}, [closed], closed_on=EDITION_2)
+    carried, n_closed = carry_over_rows({}, [closed], closed_on=EDITION_2)
     assert carried == [closed]  # la date de fermeture d'origine est conservée
     assert n_closed == 0
 
@@ -54,7 +54,7 @@ def test_already_closed_rows_are_carried_from_edition_to_edition():
 def test_reopened_zone_with_the_same_start_replaces_its_closed_row():
     """Même clé primaire (zone, type, valid_from) : la ligne ouverte l'emporte, pas de doublon."""
     closed = PreviousRow("z2", D2005, EDITION_1, 0.75)
-    assert carry_over_closed_rows({"z2": _covered(D2005)}, [closed], closed_on=EDITION_2) == (
+    assert carry_over_rows({"z2": _covered(D2005)}, [closed], closed_on=EDITION_2) == (
         [],
         0,
     )
@@ -62,7 +62,7 @@ def test_reopened_zone_with_the_same_start_replaces_its_closed_row():
 
 def test_reopened_zone_with_another_start_keeps_its_closed_period():
     closed = PreviousRow("z2", D2005, EDITION_1, 0.75)
-    carried, _ = carry_over_closed_rows(
+    carried, _ = carry_over_rows(
         {"z2": _covered(datetime.date(2026, 1, 1))}, [closed], closed_on=EDITION_2
     )
     assert carried == [closed]
@@ -71,43 +71,59 @@ def test_reopened_zone_with_another_start_keeps_its_closed_period():
 def test_same_archive_never_closes_a_zone():
     """`closed_on=None` : seul le calcul a changé, une zone qui disparaît n'est pas un déclassement."""
     closed = PreviousRow("z3", D2005, EDITION_1, 0.2)
-    carried, n_closed = carry_over_closed_rows({}, [_open("z1"), closed], closed_on=None)
+    carried, n_closed = carry_over_rows({}, [_open("z1"), closed], closed_on=None)
     assert carried == [closed]
     assert n_closed == 0
 
 
-def test_zone_in_error_is_not_closed():
-    carried, n_closed = carry_over_closed_rows(
-        {}, [_open("z1"), _open("z2")], closed_on=EDITION_2, failed_zones=["z1"]
+def test_zone_in_error_keeps_its_open_row():
+    """Calcul en erreur : la ligne ouverte est reportée telle quelle, sinon la
+    dernière `source_version` montrerait la zone comme non protégée."""
+    in_error = _open("z1", D2005, 0.75)
+    carried, n_closed = carry_over_rows(
+        {}, [in_error, _open("z2")], closed_on=EDITION_2, failed_zones=["z1"]
     )
-    assert [row.zone_id for row in carried] == ["z2"]
+    assert carried == [in_error, PreviousRow("z2", D1990, EDITION_2, 0.4)]
     assert n_closed == 1
+
+
+def test_zone_in_error_keeps_its_open_row_on_the_same_archive():
+    in_error = _open("z1")
+    carried, n_closed = carry_over_rows({}, [in_error], closed_on=None, failed_zones=["z1"])
+    assert carried == [in_error]
+    assert n_closed == 0
+
+
+def test_zone_in_error_keeps_its_closed_rows():
+    closed = PreviousRow("z1", D2005, EDITION_1, 0.75)
+    carried, _ = carry_over_rows({}, [closed], closed_on=EDITION_2, failed_zones=["z1"])
+    assert carried == [closed]
 
 
 def test_mass_closure_is_refused():
     previous = [_open(f"z{i}") for i in range(40)]
     current = {f"z{i}": _covered() for i in range(29)}  # 11 zones sur 40 disparaissent (27,5 %)
     with pytest.raises(TooManyClosuresError, match="11 zones sur 40"):
-        carry_over_closed_rows(current, previous, closed_on=EDITION_2)
+        carry_over_rows(current, previous, closed_on=EDITION_2)
 
 
 def test_mass_closure_guard_can_be_lifted():
     previous = [_open(f"z{i}") for i in range(40)]
-    _, n_closed = carry_over_closed_rows({}, previous, closed_on=EDITION_2, max_closed_share=1)
+    _, n_closed = carry_over_rows({}, previous, closed_on=EDITION_2, max_closed_share=1)
     assert n_closed == 40
 
 
 def test_few_closures_never_trigger_the_guard_even_with_a_high_share():
     """Petite AOI : 3 zones dont 2 déclassées, c'est un vrai déclassement, pas une archive tronquée."""
     previous = [_open("z1"), _open("z2"), _open("z3")]
-    _, n_closed = carry_over_closed_rows({"z1": _covered()}, previous, closed_on=EDITION_2)
+    _, n_closed = carry_over_rows({"z1": _covered()}, previous, closed_on=EDITION_2)
     assert n_closed == 2
 
 
 def test_closures_within_the_share_are_accepted():
     previous = [_open(f"z{i}") for i in range(100)]
     current = {f"z{i}": _covered() for i in range(80)}  # 20 sur 100 : pile le seuil
-    _, n_closed = carry_over_closed_rows(current, previous, closed_on=EDITION_2)
+    _, n_closed = carry_over_rows(current, previous, closed_on=EDITION_2)
     assert n_closed == 20
 
 

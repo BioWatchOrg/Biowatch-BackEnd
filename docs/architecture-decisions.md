@@ -786,6 +786,11 @@ fin de protection. Les anciennes URL de téléchargement et le WMS ne répondent
   fermée à la date de la nouvelle édition. Chaque `source_version` porte un **état complet**
   (lignes ouvertes + lignes fermées reportées) : le lecteur ne lit que la plus récente de
   chaque type, puis filtre sur `valid_from` / `valid_to` à la date du bucket.
+  Deux exceptions à la fermeture : une **zone en erreur** dans le run (`partial`) garde sa
+  ligne ouverte précédente telle quelle (sa couverture est inconnue, pas nulle) ; avec la
+  **même archive** (seule la version de calcul a changé), rien n'est fermé et une ligne
+  ouverte qui disparaît est abandonnée : elle venait de l'ancien calcul, pas d'un
+  déclassement.
 - **Garde-fou** : si une nouvelle édition ferait fermer plus de 20 % des zones ouvertes d'un
   type (à partir de 10 fermetures), le run échoue sans rien écrire (`--max_closed_share 1`
   pour forcer une baisse réelle).

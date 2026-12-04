@@ -1,4 +1,4 @@
-"""Couvertures et lignes fermées -> lignes de `protected_areas_by_zone`."""
+"""Couvertures et lignes reportées -> lignes de `protected_areas_by_zone`."""
 
 import datetime
 from collections.abc import Mapping, Sequence
@@ -11,16 +11,16 @@ from protected_areas.versions import ProtectedAreaType
 
 def to_area_rows(
     current: Mapping[H3Cell, ZoneCoverage],
-    closed: Sequence[PreviousRow],
+    carried: Sequence[PreviousRow],
     *,
     area_type: ProtectedAreaType,
     source_version: str,
     computed_at: datetime.datetime,
 ) -> list[dict[str, object]]:
-    """Lignes prêtes pour `upsert` : une ligne ouverte par zone couverte, puis les lignes fermées.
+    """Lignes prêtes pour `upsert` : une ligne ouverte par zone couverte, puis les lignes reportées.
 
-    `closed` vient de `carry_over_closed_rows`, qui garantit qu'aucune ligne
-    fermée ne partage la clé primaire d'une ligne ouverte.
+    `carried` vient de `carry_over_rows`, qui garantit qu'aucune ligne
+    reportée ne partage la clé primaire d'une ligne de `current`.
     """
     common = {
         "protected_area_type": area_type,
@@ -45,6 +45,6 @@ def to_area_rows(
             "coverage_ratio": row.coverage_ratio,
             **common,
         }
-        for row in closed
+        for row in carried
     )
     return rows

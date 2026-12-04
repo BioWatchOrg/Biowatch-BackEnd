@@ -366,8 +366,9 @@ Calcul pur (sans base ni réseau, même règle que `sentinel`) des aires protég
   à partir de ses champs INPN bruts.
 - `compute_zone_coverage(zones, sites) -> (coverage, errors)` — par zone (Lambert-93) :
   fusion des sites qui la recouvrent, part couverte, date la plus ancienne ; erreurs par zone.
-- `carry_over_closed_rows(current, previous, closed_on, failed_zones=(), max_closed_share=0.2)
-  -> (closed_rows, n_new_closures)` — lignes fermées à écrire avec la nouvelle édition ;
+- `carry_over_rows(current, previous, closed_on, failed_zones=(), max_closed_share=0.2)
+  -> (carried_rows, n_new_closures)` — lignes de l'édition précédente à reporter dans la
+  nouvelle (fermées, nouvellement fermées, ouvertes des zones en erreur) ;
   `TooManyClosuresError` au-delà du garde-fou.
 - `to_area_rows(...)` — lignes prêtes pour `upsert` dans `protected_areas_by_zone`.
 - `build_source_version(area_type, edition)` / `edition_of(source_version)`,
