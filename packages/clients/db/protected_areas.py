@@ -1,20 +1,9 @@
-"""Lectures de `zones_hex` et `protected_areas_by_zone` pour le job des aires protégées."""
+"""Lecture de `protected_areas_by_zone` pour le job des aires protégées."""
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .models import ProtectedAreasByZone, ZonesHex
-
-
-def zone_ids_for_aoi(session: Session, aoi_label: str, resolution: int) -> list[str]:
-    """Zones H3 d'une AOI à une résolution, telles que présentes dans `zones_hex` (triées)."""
-    return list(
-        session.scalars(
-            select(ZonesHex.zone_id)
-            .where(ZonesHex.aoi_id == aoi_label, ZonesHex.resolution == resolution)
-            .order_by(ZonesHex.zone_id)
-        ).all()
-    )
 
 
 def previous_protected_area_rows(

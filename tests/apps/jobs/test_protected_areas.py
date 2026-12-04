@@ -100,7 +100,7 @@ def inpn(monkeypatch, in_tmp_dev):
 
 @pytest.fixture
 def fake_db(monkeypatch):
-    """Remplace la base : zones de l'AOI connues, aucune édition précédente, écritures capturées."""
+    """Remplace la base : aucune édition précédente, écritures capturées."""
     captured: dict = {"rows": [], "keys": [], "zone_errors": [], "output_refs": []}
 
     @contextmanager
@@ -110,13 +110,7 @@ def fake_db(monkeypatch):
         yield run, object()
         captured["output_refs"].append(json.loads(run.output_ref))
 
-    @contextmanager
-    def fake_session_scope(engine=None):
-        yield object()
-
     monkeypatch.setattr(job, "job_run", fake_job_run)
-    monkeypatch.setattr(job, "session_scope", fake_session_scope)
-    monkeypatch.setattr(job, "zone_ids_for_aoi", lambda session, aoi, res: _zones())
     monkeypatch.setattr(job, "previous_protected_area_rows", lambda session, *args: (None, []))
     monkeypatch.setattr(job, "upsert", lambda session, model, rows: captured["rows"].extend(rows))
     monkeypatch.setattr(
@@ -223,16 +217,6 @@ def test_zone_errors_make_the_run_partial(inpn, fake_db, monkeypatch):
     assert fake_db["zone_errors"] == [zones[1]]
 
 
-def test_missing_grid_fails_the_type_with_a_clear_message(inpn, fake_db, monkeypatch, caplog):
-    inpn.editions = {"reserve": EDITION_3}
-    monkeypatch.setattr(job, "zone_ids_for_aoi", lambda session, aoi, res: [])
-
-    assert job.update_protected_areas(AOI, ["reserve"], resolution=RES) == {"reserve": "failed"}
-    [failure] = [r for r in caplog.records if r.event == "protected_areas.type_failed"]
-    assert "generate_h3_grid" in failure.context["error"]
-    assert inpn.downloads == []
-
-
 def test_a_broken_database_config_stops_the_job(inpn, monkeypatch):
     inpn.editions = {"natura2000": EDITION_1, "reserve": EDITION_3}
 
@@ -255,7 +239,7 @@ def test_unknown_type_is_rejected_before_any_request(inpn, fake_db):
 def test_resolution_defaults_to_the_aoi_one(inpn, fake_db, monkeypatch):
     seen: list[int] = []
     monkeypatch.setattr(
-        job, "zone_ids_for_aoi", lambda session, aoi, res: seen.append(res) or _zones()
+        job, "compute_h3_cells", lambda aoi, res: seen.append(res) or compute_h3_cells(AOI, RES)
     )
     inpn.editions = {"reserve": EDITION_3}
 

@@ -122,8 +122,6 @@ packages (voir CLAUDE.md, "Documentation").
   PostgreSQL. Les colonnes à `onupdate` ORM (ex. `updated_at`) absentes des lignes sont
   rafraîchies au conflit.
 - `JobAlreadySucceeded`, `RunContext` (dataclass), `Base` (déclarative base ORM).
-- `zone_ids_for_aoi(session, aoi_label, resolution) -> list[str]` — zones d'une AOI dans
-  `zones_hex` (triées).
 - `previous_protected_area_rows(session, area_type, aoi_label, resolution,
   current_source_version) -> (source_version | None, rows)` — dernière édition écrite avant
   la courante pour un type et une AOI (base des fermetures, ADR-009).

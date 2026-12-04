@@ -57,7 +57,6 @@ from .db import (
     schema_exists,
     session_scope,
     upsert,
-    zone_ids_for_aoi,
 )
 
 __all__ = [
@@ -88,7 +87,6 @@ __all__ = [
     "schema_exists",
     "create_schema",
     "drop_schema",
-    "zone_ids_for_aoi",
     "previous_protected_area_rows",
     "setup_logging",
     "InvalidLogLevelError",

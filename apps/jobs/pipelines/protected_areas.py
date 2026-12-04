@@ -32,13 +32,11 @@ from clients import (
     job_run,
     previous_protected_area_rows,
     record_zone_error,
-    session_scope,
     upsert,
-    zone_ids_for_aoi,
 )
 from clients.inpn import INPN_SOURCES, InpnSite, archive_last_modified, download_archive
 from core import AoiLabel, compute_idempotency_key, data_root, load_aoi, resolve_env
-from geo import cell_to_polygon, reproject
+from geo import cell_to_polygon, compute_h3_cells, reproject
 from protected_areas import (
     DEFAULT_MAX_CLOSED_SHARE,
     PROTECTED_AREA_TYPES,
@@ -64,7 +62,7 @@ RunStatus = Literal["success", "partial", "skipped", "failed"]
 
 
 class ProtectedAreasError(Exception):
-    """Le job ne peut pas tourner tel quel (grille H3 absente, type inconnu)."""
+    """Le job ne peut pas tourner tel quel (type inconnu)."""
 
 
 def _scope(aoi_label: AoiLabel, area_type: ProtectedAreaType) -> str:
@@ -112,15 +110,10 @@ def _update_one(
             job_name=JOB_NAME, scope=scope, idempotency_key=idempotency_key, engine=engine
         ) as (run, session):
             started = time.monotonic()
-            # Session courte et séparée : celle du job ne doit pas rester ouverte
-            # en transaction pendant un téléchargement de plusieurs minutes.
-            with session_scope(engine) as read_session:
-                zone_ids = zone_ids_for_aoi(read_session, aoi_label, resolution)
-            if not zone_ids:
-                raise ProtectedAreasError(
-                    f"Aucune zone dans zones_hex pour l'AOI '{aoi_label}' à la résolution "
-                    f"{resolution} : lancer d'abord generate_h3_grid."
-                )
+            # Mêmes cellules que `zones_hex` (generate_h3_grid les y écrit) : si la
+            # grille n'a pas été générée, la FK zone_id → zones_hex fait échouer
+            # l'upsert, rien n'est écrit (même règle que le job Sentinel).
+            zone_ids = sorted(compute_h3_cells(aoi_label, resolution))
             zones = {zone_id: reproject(cell_to_polygon(zone_id)) for zone_id in zone_ids}
             xmin, ymin, xmax, ymax = shapely.total_bounds(list(zones.values())).tolist()
 
