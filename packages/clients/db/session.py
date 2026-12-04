@@ -106,9 +106,31 @@ def _build_database_url() -> str:
     return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{db}"
 
 
+# Keepalives TCP (paramètres libpq) : la connexion qui tient le verrou advisory de
+# `job_run` reste inactive pendant tout un run (jusqu'à plusieurs heures). Sans
+# keepalive, un NAT ou un tunnel SSH peut l'abandonner en silence, et PostgreSQL
+# libère alors le verrou alors que le run continue. Ici : première sonde après 60 s
+# d'inactivité, puis toutes les 10 s ; connexion déclarée morte après 5 sondes sans
+# réponse (~110 s). Les sondes maintiennent aussi vivantes les entrées NAT.
+_KEEPALIVE_ARGS: dict[str, int] = {
+    "keepalives": 1,
+    "keepalives_idle": 60,
+    "keepalives_interval": 10,
+    "keepalives_count": 5,
+}
+
+
+def _connect_args(url: str) -> dict[str, int]:
+    """Arguments de connexion du driver : keepalives sur PostgreSQL, rien ailleurs."""
+    if make_url(url).get_backend_name() == "postgresql":
+        return dict(_KEEPALIVE_ARGS)
+    return {}
+
+
 @lru_cache(maxsize=1)
 def get_engine(echo: bool = False) -> Engine:
-    return create_engine(_build_database_url(), echo=echo, future=True)
+    url = _build_database_url()
+    return create_engine(url, echo=echo, future=True, connect_args=_connect_args(url))
 
 
 def get_sessionmaker(engine: Engine | None = None) -> sessionmaker[Session]:

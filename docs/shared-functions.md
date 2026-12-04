@@ -89,7 +89,9 @@ packages (voir CLAUDE.md, "Documentation").
   `JobAlreadyRunning` si un run de la même clé tourne réellement (verrou advisory PostgreSQL
   tenu pendant tout le run, libéré par PostgreSQL si le process meurt, no-op hors PostgreSQL) :
   ne pas l'avaler dans le job, le CLI la traduit en exit 75. Un run resté `running` sans verrou
-  est un run mort, repris. Marque
+  est un run mort, repris. Si la connexion du verrou tombe en plein run (le verrou est alors
+  perdu), c'est détecté à la libération et journalisé en ERROR (`job.lock_release_error` /
+  `job.lock_lost`) ; les keepalives TCP de `get_engine` rendent le cas improbable. Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.
@@ -111,7 +113,7 @@ packages (voir CLAUDE.md, "Documentation").
   n'existe pas.
 - `get_engine(echo=False) -> Engine` / `get_sessionmaker(engine=None) -> sessionmaker` —
   construction de l'engine SQLAlchemy depuis les variables d'env (`DATABASE_URL` ou
-  `POSTGRES_*`), mise en cache (`lru_cache`). Lève `DatabaseConfigError` (variable
+  `POSTGRES_*`), mise en cache (`lru_cache`), keepalives TCP activés sur PostgreSQL. Lève `DatabaseConfigError` (variable
   manquante, URL illisible) ou sa sous-classe `DatabaseEnvMismatchError` (nom de base sans
   le suffixe `_<env>` — contrôlé sur le nom réellement ouvert, `?dbname=` compris). Ces
   erreurs ne contiennent jamais d'URL ni de mot de passe ; le CLI les logge en WARNING

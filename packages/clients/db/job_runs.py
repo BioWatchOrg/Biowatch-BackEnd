@@ -113,18 +113,28 @@ def _run_lock(engine: Engine | None, idempotency_key: str) -> Iterator[None]:
         yield
     finally:
         try:
-            conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": lock_key})
+            was_held = conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": lock_key}).scalar()
         except Exception as e:
-            # Connexion cassée : on la jette, PostgreSQL libère alors le verrou.
+            # Connexion cassée : on la jette, PostgreSQL libère alors le verrou. Elle a pu
+            # tomber en cours de run : un autre run de la même clé a pu démarrer entre-temps.
             conn.invalidate()
-            logger.warning(
-                "CLIENTS-DB-job_run : lock release failed",
+            logger.error(
+                "CLIENTS-DB-job_run : lock release failed, the lock connection was lost",
                 extra={
                     "idempotency_key": idempotency_key,
                     "event": "job.lock_release_error",
                     "context": {"error": str(e)},
                 },
             )
+        else:
+            if not was_held:
+                # Connexion toujours là mais verrou plus à nous (session recyclée par un
+                # proxy, par exemple) : le run n'était plus protégé.
+                logger.error(
+                    "CLIENTS-DB-job_run : lock was no longer held at release, "
+                    "another run of the same key may have overlapped",
+                    extra={"idempotency_key": idempotency_key, "event": "job.lock_lost"},
+                )
         finally:
             conn.close()
 
@@ -240,7 +250,9 @@ def job_run(
     If another run of the same key is alive, `JobAlreadyRunning` is raised **before**
     any write: callers let it reach the CLI (exit 75) rather than swallowing it. No-op
     outside PostgreSQL. Limit: if that connection drops mid-run (SSH tunnel cut), the
-    lock is lost for the rest of the run, silently; the run itself is unaffected.
+    lock is lost for the rest of the run and the run itself is unaffected. TCP keepalives
+    (`get_engine`) make that unlikely; it is detected at release and logged at ERROR
+    (`job.lock_release_error` / `job.lock_lost`), not prevented.
 
     Set `run.output_ref` inside the block to record what the run produced (e.g.
     a schema name); it is persisted with the `success` / `partial` status.

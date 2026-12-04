@@ -5,6 +5,8 @@ from clients.db.session import (
     DatabaseConfigError,
     DatabaseEnvMismatchError,
     _build_database_url,
+    _connect_args,
+    _KEEPALIVE_ARGS,
     get_engine,
     get_sessionmaker,
 )
@@ -181,6 +183,29 @@ def test_get_engine_is_memoized(clean_env):
     second = get_engine()
     assert isinstance(first, Engine)
     assert first is second  # single shared engine / pool
+
+
+def test_get_engine_enables_tcp_keepalives_on_postgresql(clean_env):
+    """Connexion inactive pendant un long run (verrou de `job_run`) : keepalives TCP actifs.
+
+    Sans eux, un NAT / tunnel SSH peut couper la connexion en silence et le verrou
+    advisory (#102) est perdu sans que personne ne le voie.
+    """
+    seen: dict = {}
+
+    def fake_create_engine(url, **kwargs):
+        seen.update(kwargs)
+        return object()
+
+    clean_env.setattr("clients.db.session.create_engine", fake_create_engine)
+    clean_env.setenv("DATABASE_URL", "postgresql+psycopg://u:p@example:5432/biowatch_dev")
+    get_engine()
+    assert seen["connect_args"] == _KEEPALIVE_ARGS
+    assert seen["connect_args"]["keepalives"] == 1
+
+
+def test_connect_args_are_empty_outside_postgresql():
+    assert _connect_args("sqlite:///:memory:") == {}
 
 
 def test_get_sessionmaker_uses_given_engine(clean_env):
