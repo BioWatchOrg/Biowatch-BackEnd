@@ -18,6 +18,9 @@ WorkingDirectory=/opt/biowatch/app
 # Le venv est construit par deploy : pas de « uv run », qui tenterait d'écrire
 # dans /opt/biowatch. Sans --bucket_id : le mois précédent.
 ExecStart=/opt/biowatch/app/.venv/bin/biowatch-jobs extract_sentinel --aoi idf
+# 75 = un autre run de la même clé tourne déjà (verrou advisory de job_run, #102) :
+# un chevauchement n'est pas un échec, l'unité ne doit pas être marquée « failed ».
+SuccessExitStatus=75
 
 # Le VPS 1 héberge aussi PostgreSQL et l'API : en cas de dépassement mémoire,
 # c'est ce job que le noyau tue, jamais la base (mesure : ~1,8 Go pour l'IDF).
