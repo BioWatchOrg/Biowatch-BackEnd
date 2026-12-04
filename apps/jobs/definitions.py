@@ -20,6 +20,7 @@ from geo import generate_h3_grid
 from species import update_gbif_occurrences
 
 from jobs.pipelines import update_iucn_taxonomy
+from jobs.pipelines.osm_features import osm_compute_features_pending
 from jobs.pipelines.osm_import import osm_import_scheduled, osm_import_snapshot
 from jobs.registry import Job, register
 from jobs.sentinel import (
@@ -325,6 +326,49 @@ register(
         # 1 région par mois. Le 5 plutôt que le 1er : en janvier, le snapshot
         # Geofabrik du 1er janvier doit être publié avant qu'on le demande.
         schedule="*-*-05 03:00:00 Europe/Paris",
+    )
+)
+
+
+def _configure_osm_compute_features(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--aoi",
+        default=None,
+        help="Ne traiter que les imports de cette AOI. Par défaut : tous.",
+    )
+    parser.add_argument(
+        "--bucket",
+        default=None,
+        help="Ne traiter que les imports de ce bucket annuel (YYYY). Par défaut : tous.",
+    )
+
+
+def _run_osm_compute_features(args: Namespace) -> None:
+    report = osm_compute_features_pending(aoi_label=args.aoi, bucket=args.bucket)
+    if report.failed or report.partial:
+        # Code de sortie != 0 : systemd marque l'unité en échec (visible, alertable).
+        # Un import en échec garde son schéma et est retenté au prochain timer ;
+        # un import partiel est définitif (zones dans job_run_zone_errors).
+        raise SystemExit(
+            f"osm_compute_features : en échec (retentés au prochain run) : "
+            f"{', '.join(report.failed) or 'aucun'} ; "
+            f"partiels (voir job_run_zone_errors) : {', '.join(report.partial) or 'aucun'}"
+        )
+
+
+register(
+    Job(
+        name="osm_compute_features",
+        help=(
+            "Calcule osm_features_by_zone pour les imports OSM réussis pas encore calculés, "
+            "puis supprime leur schéma osm_tmp_*."
+        ),
+        run=_run_osm_compute_features,
+        configure=_configure_osm_compute_features,
+        # Chaque nuit : ne fait rien tant qu'aucun import n'est en success (l'import
+        # mensuel tourne le 5 à 03:00 ; s'il n'a pas fini à 05:00, ce sera le lendemain).
+        # Un calcul en échec est retenté la nuit suivante, son schéma étant conservé.
+        schedule="*-*-* 05:00:00 Europe/Paris",
     )
 )
 

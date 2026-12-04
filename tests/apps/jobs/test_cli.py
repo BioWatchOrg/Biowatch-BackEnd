@@ -495,6 +495,58 @@ def test_init_db_reaches_the_dev_database_through_the_guards(
     assert "db.init_db.success" in events
 
 
+def test_osm_compute_features_defaults_to_every_pending_import():
+    args = build_parser().parse_args(["osm_compute_features"])
+    assert (args.aoi, args.bucket) == (None, None)
+
+
+def test_osm_compute_features_calls_its_pipeline_with_filters(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    calls: list[dict] = []
+
+    def pending(**kw):
+        calls.append(kw)
+        return ComputeReport(computed=["idf/2016"])
+
+    monkeypatch.setattr(definitions, "osm_compute_features_pending", pending)
+    args = build_parser().parse_args(["osm_compute_features", "--aoi", "idf", "--bucket", "2016"])
+    args._run(args)
+    assert calls == [{"aoi_label": "idf", "bucket": "2016"}]
+
+
+@pytest.mark.parametrize(
+    "report_kw",
+    [{"failed": ["idf/2016"]}, {"partial": ["idf/2017"]}],
+)
+def test_osm_compute_features_exits_non_zero_on_failed_or_partial(monkeypatch, report_kw):
+    """Code != 0 : systemd marque l'unité en échec, visible et alertable."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions, "osm_compute_features_pending", lambda **kw: ComputeReport(**report_kw)
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit, match="osm_compute_features"):
+        args._run(args)
+
+
+def test_osm_compute_features_missing_schema_is_not_an_exit_error(monkeypatch):
+    """Un schéma disparu demande une réimport (action humaine), signalé en WARNING."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(missing_schema=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    args._run(args)
+
+
 def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
     """Sans --bucket_id, le job traite le mois précédent (run mensuel du timer)."""
     import jobs.definitions as definitions

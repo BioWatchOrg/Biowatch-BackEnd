@@ -132,6 +132,13 @@ def test_osm_monthly_import_is_scheduled_by_the_registry():
     )
 
 
+def test_osm_compute_features_runs_every_night():
+    """#38 : déclenché par timer systemd (pas de SQS), il lit `job_runs` chaque nuit."""
+    assert "osm_compute_features\t*-*-* 05:00:00 Europe/Paris\t-" in (
+        timer_manifest(get_jobs()).splitlines()
+    )
+
+
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="requires systemd")
 def test_every_registered_schedule_is_a_valid_systemd_calendar():
     """Même validation que `biowatch-install-timers` sur le VPS, mais avant le merge."""

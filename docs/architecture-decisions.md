@@ -752,3 +752,50 @@ shell, ni clé SSH, ni sudo.
 dépasse un, ou si un job a besoin d'un timeout ou d'une identité propre : ajouter alors le
 champ au `Job` et au manifeste, validé de la même façon (comme `memory_max`, ajouté pour
 l'extraction Sentinel-2), plutôt qu'une unité par job écrite à la main.
+
+---
+
+## ADR-010 — Calcul OSM : un run `partial` est final et supprime le schéma brut
+
+**Statut** : actif (dérogation à la règle « `partial` → retry » de `CLAUDE.md`, à valider en
+review de #107)
+
+**Contexte**
+
+Le calcul des features OSM (#38) lit un schéma `osm_tmp_*` importé par #35 (plusieurs Go
+pour une région), écrit `osm_features_by_zone` puis doit supprimer le schéma (« cleanup
+obligatoire »). La règle d'idempotence du projet dit qu'un run `partial` peut être relancé ;
+relancer suppose de garder les données brutes.
+
+**Décision**
+
+1. Seules les erreurs **dues aux données d'une zone** sont des erreurs de zone : SQLSTATE
+   `XX000` (erreurs GEOS de PostGIS : `TopologyException`, géométrie invalide — vérifié sur
+   PostGIS 3.4) et classe `22` (`data_exception`). Elles vont dans `job_run_zone_errors` et
+   le run finit `partial`.
+2. Toute autre erreur (timeout `57014`, disque/mémoire `53xxx`, deadlock `40P01`, connexion
+   perdue…) fait échouer le run (`failed`) : rollback, schéma **conservé**, retry au prochain
+   timer.
+3. Un run `partial` est **final** côté scheduler : ses lignes sont gardées et le schéma est
+   supprimé, comme après un `success`.
+
+**Pourquoi**
+
+- Une erreur GEOS sur une zone est déterministe : même donnée, même requête, même échec.
+  Relancer chaque nuit ne corrigerait rien et garderait indéfiniment des Go de données brutes.
+- Le point 1 garantit qu'un incident d'infrastructure ne peut pas finir en `partial` : les
+  données brutes ne sont jamais supprimées après une erreur transitoire.
+
+**Limites assumées**
+
+- Les zones en échec d'un `partial` restent sans ligne jusqu'au réimport suivant (nouveau
+  `STYLE_VERSION`, ou bucket suivant). Elles sont listées dans `job_run_zone_errors`.
+- `XX000` est le code générique `internal_error` de PostgreSQL : une erreur interne non
+  géométrique serait aussi comptée comme erreur de zone. Elles sont rares, et une proportion
+  anormale de zones en échec reste visible (statut `partial`, code de sortie != 0).
+
+**Remise en cause**
+
+Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
+réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
+avec un nombre de retries borné.
