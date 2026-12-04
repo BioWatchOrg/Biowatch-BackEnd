@@ -8,14 +8,15 @@ boundary. The SQL itself is covered against a real PostGIS in
 
 import datetime
 import json
+import logging
 import uuid
 
 import pytest
-from clients import JobRun, JobRunZoneError, RunRecord, get_successful_runs
+from clients import JobRun, JobRunZoneError, RunRecord, get_runs
 from clients.db.session import get_sessionmaker
 from clients.osm import ZoneMeasures
 from sqlalchemy import create_engine, select
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from jobs.pipelines import osm_features
 from jobs.pipelines.osm_features import (
@@ -23,6 +24,7 @@ from jobs.pipelines.osm_features import (
     OsmImport,
     compute_osm_features,
     features_idempotency_key,
+    is_zone_data_error,
     features_source_version,
     osm_compute_features_pending,
     parse_import,
@@ -34,6 +36,40 @@ SCHEMA = "osm_tmp_idf_2016_0123abcd"
 IMPORT_SV = "geofabrik_2016-01-01_style-v1"
 IDF_2016 = OsmImport(aoi_label="idf", bucket="2016", schema=SCHEMA, source_version=IMPORT_SV)
 CELL_M2 = 500_000.0  # 0.5 km²
+
+
+class _PgError(Exception):
+    """Stand-in for a psycopg error: message + SQLSTATE."""
+
+    def __init__(self, message: str, sqlstate: str | None):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+def _db_error(message: str, sqlstate: str | None) -> DBAPIError:
+    return DBAPIError("SELECT ...", {}, _PgError(message, sqlstate))
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "is_data"),
+    [
+        ("XX000", True),  # GEOS TopologyException, invalid geometry (checked on PostGIS 3.4)
+        ("22023", True),  # data_exception class
+        ("57014", False),  # statement timeout
+        ("53100", False),  # disk full
+        ("40P01", False),  # deadlock
+        ("XX001", False),  # data corrupted: not the zone's fault
+        (None, False),  # no SQLSTATE: driver/connection level
+    ],
+)
+def test_only_errors_on_the_data_are_zone_errors(sqlstate, is_data):
+    assert is_zone_data_error(_db_error("boom", sqlstate)) is is_data
+
+
+def test_a_lost_connection_is_never_a_zone_error():
+    error = _db_error("server closed the connection", "XX000")
+    error.connection_invalidated = True
+    assert is_zone_data_error(error) is False
 
 
 def _measures(zone_id: str, **overrides: float) -> ZoneMeasures:
@@ -198,7 +234,8 @@ def fakes(monkeypatch):
         schemas: set[str] = {SCHEMA}
         aoi_cells: list[str] = ["z1", "z2", "z3"]
         grid: set[str] = {"z1", "z2", "z3"}
-        broken: dict[str, str] = {}  # zone → DB error when measured
+        broken: dict[str, str] = {}  # zone → data error (XX000) when measured
+        infra_error: DBAPIError | None = None  # raised by any measure
         measures: dict[str, ZoneMeasures] = {}
         upserted: list[dict] = []
         dropped: list[str] = []
@@ -207,15 +244,18 @@ def fakes(monkeypatch):
 
     f = Fakes()
     f.schemas, f.broken, f.upserted, f.dropped, f.measure_calls = {SCHEMA}, {}, [], [], []
+    f.infra_error = None
     f.measures = {}
 
     def measure_zones(session, schema, zone_ids):
         f.measure_calls.append(list(zone_ids))
         if schema == f.crash_schema:
             raise RuntimeError("worker crashed")
+        if f.infra_error is not None:
+            raise f.infra_error
         for zone_id in zone_ids:
             if zone_id in f.broken:
-                raise DBAPIError("SELECT ...", {}, Exception(f.broken[zone_id] + "\nCONTEXT: x"))
+                raise _db_error(f.broken[zone_id] + "\nCONTEXT: x", "XX000")
         return [f.measures.get(z, _measures(z)) for z in zone_ids]
 
     def drop_schema(name, engine=None):
@@ -276,6 +316,44 @@ def test_a_failing_batch_is_replayed_zone_by_zone_and_the_run_is_partial(engine,
     assert fakes.dropped == [SCHEMA]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        _db_error("canceling statement due to statement timeout", "57014"),
+        OperationalError("SELECT ...", {}, _PgError("server closed the connection", None)),
+    ],
+)
+def test_an_infrastructure_error_fails_the_run_and_keeps_the_schema(engine, fakes, error):
+    """Review #107: a timeout must never end `partial` with the raw data dropped."""
+    fakes.infra_error = error
+    with pytest.raises(DBAPIError):
+        compute_osm_features(IDF_2016, engine=engine)
+
+    (run,) = _compute_runs(engine)
+    assert run.status == "failed"
+    assert _zone_errors(engine) == {}
+    assert fakes.measure_calls == [["z1", "z2", "z3"]]  # no zone-by-zone replay
+    assert SCHEMA in fakes.schemas and fakes.dropped == []
+
+
+def test_an_infrastructure_error_during_the_replay_fails_the_run(engine, fakes, monkeypatch):
+    fakes.broken = {"z2": "TopologyException"}
+    real = osm_features.measure_zones
+    calls = {"n": 0}
+
+    def measure(session, schema, zone_ids):
+        calls["n"] += 1
+        if calls["n"] == 3:  # batch, z1, then the connection drops on z2
+            raise _db_error("terminating connection", "57P01")
+        return real(session, schema, zone_ids)
+
+    monkeypatch.setattr(osm_features, "measure_zones", measure)
+    with pytest.raises(DBAPIError):
+        compute_osm_features(IDF_2016, engine=engine)
+    assert _compute_runs(engine)[0].status == "failed"
+    assert SCHEMA in fakes.schemas
+
+
 def test_a_zone_with_an_empty_cell_is_a_zone_error(engine, fakes):
     fakes.measures = {"z1": _measures("z1", cell_area_m2=0)}
     assert compute_osm_features(IDF_2016, engine=engine) == "partial"
@@ -330,14 +408,16 @@ def test_already_computed_import_is_skipped_and_its_schema_dropped(engine, fakes
 # ------------------------------------------------------------- scheduled entrypoint
 
 
-def test_get_successful_runs_lists_only_successes_of_the_job_oldest_first(engine):
+def test_get_runs_lists_only_successes_of_the_job_oldest_first(engine):
     _add_import(engine, bucket="2017", started_at=NOW)
     _add_import(engine, bucket="2016", started_at=NOW - datetime.timedelta(days=30))
     _add_import(engine, bucket="2018", status="failed")
     _add_import(engine, bucket="2019", job_name="generate_h3_grid")
 
-    runs = get_successful_runs("osm_import_snapshot", engine)
+    runs = get_runs("osm_import_snapshot", engine=engine)
     assert [r.bucket_id for r in runs] == ["2016", "2017"]
+    runs = get_runs("osm_import_snapshot", statuses=("success", "failed"), engine=engine)
+    assert {r.bucket_id for r in runs} == {"2016", "2017", "2018"}
 
 
 def test_pending_computes_successful_imports_only(engine, fakes):
@@ -393,6 +473,32 @@ def test_pending_reports_imports_whose_schema_is_gone(engine, fakes, caplog):
     assert report.missing_schema == ["idf/2016"]
     assert _compute_runs(engine) == []  # no failed run recorded for it
     assert any(r.event == "osm_features.schema_missing" for r in caplog.records)
+
+
+def test_pending_is_quiet_about_imports_computed_by_an_older_version(
+    engine, fakes, monkeypatch, caplog
+):
+    """Review #107: after a COMPUTE_VERSION bump, old imports must not warn every night."""
+    _add_import(engine)
+    osm_compute_features_pending(engine=engine)  # v1 computed, schema dropped
+    monkeypatch.setattr(osm_features, "COMPUTE_VERSION", "2")
+    caplog.clear()
+
+    report = osm_compute_features_pending(engine=engine)
+
+    assert report.outdated == ["idf/2016"]
+    assert report.missing_schema == []
+    assert not any(r.event == "osm_features.schema_missing" for r in caplog.records)
+
+
+def test_done_log_carries_the_run_id(engine, fakes, caplog):
+    from clients.logs.logger_config import ContextFilter
+
+    caplog.set_level(logging.INFO)
+    caplog.handler.addFilter(ContextFilter())  # what setup_logging installs in prod
+    compute_osm_features(IDF_2016, engine=engine)
+    (done,) = [r for r in caplog.records if r.event == "osm_features.done"]
+    assert done.run_id == str(_compute_runs(engine)[0].run_id)
 
 
 def test_pending_failure_on_one_import_does_not_block_the_others(engine, fakes):

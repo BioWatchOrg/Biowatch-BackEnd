@@ -21,11 +21,13 @@ Idempotence: one run per import, keyed on (AOI, bucket, source version, H3
 resolution). The features' `source_version` combines the import version
 (snapshot + `style.lua`) and `COMPUTE_VERSION`.
 
-Per-zone errors: a batch whose query fails is replayed zone by zone; zones that
-still fail go to `job_run_zone_errors` and the run ends `partial`. Those
+Per-zone errors: a batch whose query fails on the DATA (GEOS topology error,
+invalid geometry: see `is_zone_data_error`) is replayed zone by zone; zones
+that still fail go to `job_run_zone_errors` and the run ends `partial`. Those
 failures are deterministic (same data, same query), so a `partial` run is
-final: its rows are kept, the schema is dropped like after a success. A run
-that raises (`failed`) keeps the schema, and the next timer retries it.
+final: its rows are kept, the schema is dropped like after a success
+(ADR-010). Any other error (timeout, lost connection, disk full, deadlock...)
+fails the run (`failed`): the schema is kept, and the next timer retries it.
 
 Consequence of the cleanup: the raw OSM data is gone once computed. Changing
 `COMPUTE_VERSION` therefore needs a re-import (bump `STYLE_VERSION` in
@@ -55,7 +57,7 @@ from clients import (
     RunRecord,
     drop_schema,
     get_run_status,
-    get_successful_runs,
+    get_runs,
     job_run,
     record_zone_errors,
     schema_exists,
@@ -86,6 +88,14 @@ BATCH_SIZE = 500
 
 # Compute runs after which the import is done: rows written, schema to drop.
 DONE_STATUSES = ("success", "partial")
+
+# SQLSTATE of the errors caused by the data of a zone, the only ones recorded
+# per zone. PostGIS raises GEOS errors ("TopologyException", "invalid geometry")
+# as XX000 (internal_error); class 22 is data_exception. Everything else is the
+# infrastructure (57014 statement timeout, 53xxx disk/memory, 40P01 deadlock, a
+# lost connection has none): retrying later can succeed, the run must fail.
+_ZONE_DATA_SQLSTATES = ("XX000",)
+_ZONE_DATA_SQLSTATE_CLASSES = ("22",)
 
 _M2_PER_KM2 = 1_000_000
 _SCOPE_PREFIX = "region:"
@@ -182,6 +192,16 @@ def to_feature_row(
     }
 
 
+def is_zone_data_error(error: DBAPIError) -> bool:
+    """True if the error comes from the measured data (deterministic), not the infrastructure."""
+    if error.connection_invalidated:
+        return False
+    sqlstate = getattr(error.orig, "sqlstate", None)
+    if not isinstance(sqlstate, str):
+        return False
+    return sqlstate in _ZONE_DATA_SQLSTATES or sqlstate[:2] in _ZONE_DATA_SQLSTATE_CLASSES
+
+
 def _db_error_message(error: DBAPIError) -> str:
     """First line of the database error, without the SQL statement and its parameters."""
     return str(error.orig or error).strip().splitlines()[0]
@@ -191,15 +211,18 @@ def _measure_batch(
     session: Session, schema: str, batch: Sequence[str]
 ) -> tuple[list[ZoneMeasures], dict[str, str]]:
     """
-    Measure a batch of zones; on failure, replay it zone by zone.
+    Measure a batch of zones; on a data error, replay it zone by zone.
 
     Each query runs in a savepoint: a failing one leaves the job's transaction
     usable. Returns the measures and the zones that failed alone (zone → error).
+    Infrastructure errors are re-raised: the whole run fails and is retried.
     """
     try:
         with session.begin_nested():
             return measure_zones(session, schema, batch), {}
     except DBAPIError as e:
+        if not is_zone_data_error(e):
+            raise
         logger.warning(
             "OSM measure failed for a batch, retrying zone by zone",
             extra={
@@ -214,6 +237,8 @@ def _measure_batch(
             with session.begin_nested():
                 measures.extend(measure_zones(session, schema, [zone_id]))
         except DBAPIError as e:
+            if not is_zone_data_error(e):
+                raise
             failed[zone_id] = _db_error_message(e)
     return measures, failed
 
@@ -321,6 +346,22 @@ def compute_osm_features(imp: OsmImport, engine: Engine | None = None) -> RunSta
                     "failed_zones": len(failed),
                 }
             )
+            status: RunStatus = "partial" if failed else "success"
+            # Inside the block: the log carries the run_id (reset on exit).
+            logger.info(
+                "OSM features computed",
+                extra={
+                    "event": "osm_features.done",
+                    "idempotency_key": key,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "context": {
+                        **log_ctx,
+                        "status": status,
+                        "zones": n_rows,
+                        "failed_zones": len(failed),
+                    },
+                },
+            )
     except JobAlreadySucceeded:
         logger.info(
             "OSM features already computed, skipping",
@@ -329,16 +370,6 @@ def compute_osm_features(imp: OsmImport, engine: Engine | None = None) -> RunSta
         drop_schema(imp.schema, engine)
         return "skipped"
 
-    status: RunStatus = "partial" if failed else "success"
-    logger.info(
-        "OSM features computed",
-        extra={
-            "event": "osm_features.done",
-            "idempotency_key": key,
-            "duration_ms": int((time.monotonic() - started) * 1000),
-            "context": {**log_ctx, "status": status, "zones": n_rows, "failed_zones": len(failed)},
-        },
-    )
     # Only after the run is committed: a crash before this line keeps the raw
     # data, and the next run drops it (import already computed, schema left).
     drop_schema(imp.schema, engine)
@@ -352,10 +383,24 @@ class ComputeReport:
     computed: list[str] = field(default_factory=list)
     partial: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
-    # Not computed and schema gone: needs a re-import (human action).
+    # Never computed and schema gone: needs a re-import (human action).
     missing_schema: list[str] = field(default_factory=list)
+    # Computed by an older COMPUTE_VERSION only, schema dropped since: expected
+    # after a bump, recomputed on re-import. Not a warning (would fire nightly).
+    outdated: list[str] = field(default_factory=list)
     # Schema of an already computed import, dropped now (cleanup retry).
     cleaned: list[str] = field(default_factory=list)
+
+
+def _computed_import_schemas(engine: Engine | None) -> set[str]:
+    """Import schemas already computed by any compute version (from `output_ref`)."""
+    schemas: set[str] = set()
+    for run in get_runs(JOB_NAME, statuses=DONE_STATUSES, engine=engine):
+        try:
+            schemas.add(json.loads(run.output_ref or "")["import_schema"])
+        except (ValueError, TypeError, KeyError):
+            continue
+    return schemas
 
 
 def osm_compute_features_pending(
@@ -372,7 +417,8 @@ def osm_compute_features_pending(
     does not stop the others: it is reported in `failed` and retried next time.
     """
     report = ComputeReport()
-    for run in get_successful_runs(IMPORT_JOB_NAME, engine):
+    computed_schemas = _computed_import_schemas(engine)
+    for run in get_runs(IMPORT_JOB_NAME, engine=engine):
         try:
             imp = parse_import(run)
         except OsmFeaturesError as e:
@@ -392,6 +438,9 @@ def osm_compute_features_pending(
                     report.cleaned.append(imp.label)
                 continue
             if not schema_exists(imp.schema, engine):
+                if imp.schema in computed_schemas:
+                    report.outdated.append(imp.label)
+                    continue
                 logger.warning(
                     "OSM import not computed and its schema is gone: re-import needed",
                     extra={"event": "osm_features.schema_missing", "context": log_ctx},
@@ -423,6 +472,7 @@ def osm_compute_features_pending(
                 "failed": report.failed,
                 "missing_schema": report.missing_schema,
                 "cleaned": report.cleaned,
+                "outdated": len(report.outdated),
             },
         },
     )

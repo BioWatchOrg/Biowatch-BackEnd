@@ -687,13 +687,14 @@ il ne fait rien ; un import encore en cours à 05:00 est calculé la nuit suivan
 | Run de calcul | Lignes | Schéma `osm_tmp_*` | Suite |
 |---|---|---|---|
 | `success` | toutes les zones | supprimé | — |
-| `partial` | zones mesurées | supprimé | zones en échec dans `job_run_zone_errors` ; erreurs déterministes, pas de retry auto |
-| `failed` | aucune (rollback) | **conservé** | retenté la nuit suivante |
+| `partial` | zones mesurées | supprimé | uniquement sur erreur de données (GEOS, géométrie invalide), déterministe : zones dans `job_run_zone_errors`, pas de retry auto (ADR-010) |
+| `failed` | aucune (rollback) | **conservé** | toute autre erreur (timeout, connexion, disque…) : retenté la nuit suivante |
 
 Code de sortie != 0 si un import est `failed` ou `partial` (unité systemd en échec). Un import
 réussi dont le schéma a disparu sans calcul émet `osm_features.schema_missing` : il faut le
 réimporter (incrémenter `STYLE_VERSION`). Idem pour appliquer un nouveau `COMPUTE_VERSION` :
-les données brutes ne sont plus là une fois calculées.
+les données brutes ne sont plus là une fois calculées. Les imports déjà calculés par une
+ancienne version ne sont pas signalés chaque nuit (seulement comptés dans `outdated`).
 
 ```bash
 systemctl list-timers biowatch-job@osm_compute_features.timer

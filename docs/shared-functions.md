@@ -100,8 +100,8 @@ packages (voir CLAUDE.md, "Documentation").
 - `get_run_status(idempotency_key, engine=None) -> str | None` — statut du run pour une clé
   (`None` si aucun run), **sans** créer de ligne `job_runs`. Pour un scheduler qui choisit quoi
   lancer.
-- `get_successful_runs(job_name, engine=None) -> list[RunRecord]` — runs d'un job en `success`
-  (plus ancien d'abord), en lecture seule. Pour un job aval qui consomme les sorties d'un
+- `get_runs(job_name, statuses=("success",), engine=None) -> list[RunRecord]` — runs d'un
+  job dont le statut est dans `statuses` (plus ancien d'abord), en lecture seule. Pour un job aval qui consomme les sorties d'un
   autre via `output_ref` sans file de messages (ex. le calcul OSM lit les imports réussis).
   `RunRecord` : vue figée d'une ligne `job_runs`, détachée de toute session.
 - `schema_exists(name)` / `create_schema(name)` / `drop_schema(name)` (`clients.db.schemas`) —

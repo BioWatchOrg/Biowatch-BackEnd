@@ -12,6 +12,11 @@ IDF import is ~3.3 M buildings, far too much to bring into Python.
   buildings or landuse areas are never counted twice (a ratio stays <= 1).
 - Road lengths are summed as is: two carriageways are two real roads.
 
+Metric projection: EPSG:2154 (Lambert-93) is hard-coded. It is valid for
+metropolitan France only, which is all the AOI registry holds today (the
+mainland regions of `GEOFABRIK_REGIONS`). An overseas AOI would need its own
+local projection (e.g. EPSG:2972 for Guyane) before being computed here.
+
 This module only measures (m², m). Turning measures into ratios and densities
 is the compute job's business (`jobs.pipelines.osm_features`).
 """

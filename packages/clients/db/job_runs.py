@@ -322,9 +322,13 @@ class RunRecord:
     output_ref: str | None
 
 
-def get_successful_runs(job_name: str, engine: Engine | None = None) -> list[RunRecord]:
+def get_runs(
+    job_name: str,
+    statuses: Sequence[str] = ("success",),
+    engine: Engine | None = None,
+) -> list[RunRecord]:
     """
-    Return every run of `job_name` in `success`, oldest first.
+    Return every run of `job_name` whose status is in `statuses`, oldest first.
 
     Read-only, like `get_run_status`: lets a downstream job find the outputs it
     has to consume (e.g. the OSM compute job reads the successful imports and
@@ -333,7 +337,7 @@ def get_successful_runs(job_name: str, engine: Engine | None = None) -> list[Run
     with session_scope(engine) as session:
         runs = session.scalars(
             select(JobRun)
-            .where(JobRun.job_name == job_name, JobRun.status == "success")
+            .where(JobRun.job_name == job_name, JobRun.status.in_(statuses))
             .order_by(JobRun.started_at, JobRun.run_id)
         ).all()
         return [
