@@ -39,17 +39,19 @@ def month_range(first: BucketId, last: BucketId) -> list[BucketId]:
 
 @dataclass
 class BackfillReport:
-    """Bilan d'un backfill : les mois à relancer, par cause."""
+    """Bilan d'un backfill : les mois à relancer (`failed`, `partial`) et ceux en cours ailleurs."""
 
     failed: list[BucketId] = field(default_factory=list)  # exception : run `failed`
     partial: list[BucketId] = field(default_factory=list)  # tuile(s) illisible(s)
-    # Un autre run tient la clé (`JobAlreadyRunning`) : mois non confirmé, à relancer.
+    # Un autre run tient la clé (`JobAlreadyRunning`) : mois non confirmé, ni échec ni
+    # succès. Volontairement hors de `to_retry` : le rejouer de force entrerait en collision
+    # avec le run qui le traite ; il se vérifie une fois cet autre run terminé.
     running: list[BucketId] = field(default_factory=list)
 
     @property
     def to_retry(self) -> list[BucketId]:
-        """Mois incomplets : relancer la même commande ne refait que ceux-là."""
-        return sorted(self.failed + self.partial + self.running)
+        """Mois en échec ou incomplets, à rejouer : peut se réinjecter tel quel dans `months=`."""
+        return sorted(self.failed + self.partial)
 
 
 def backfill_sentinel(
@@ -61,7 +63,7 @@ def backfill_sentinel(
     extract: Callable[..., ExtractionStatus] = extract_sentinel_data_by_aoi,
     **extract_kwargs: object,
 ) -> BackfillReport:
-    """Lance l'extraction pour chaque mois de `months` ; renvoie les mois à relancer.
+    """Lance l'extraction pour chaque mois de `months` ; renvoie le bilan par mois.
 
     `months` : une plage (`month_range("2016-01", "2026-09")`) ou une liste
     ciblée, typiquement `report.to_retry` d'un backfill précédent.
@@ -69,6 +71,8 @@ def backfill_sentinel(
     Un mois en échec (`failed`) ou incomplet (`partial`, une tuile illisible)
     n'arrête pas le backfill : il est journalisé puis on passe au suivant.
     Relancer la même commande ne refait que ces mois (les autres sont sautés).
+    Un mois qu'un autre run traite déjà (`running`) est signalé à part, sans être
+    compté dans `to_retry`.
     """
     for bucket in months:
         if not MONTHLY_BUCKET_RE.fullmatch(bucket):
@@ -127,7 +131,7 @@ def backfill_sentinel(
             "event": "sentinel.backfill_done",
             "context": {
                 **log_ctx,
-                "n_to_retry": len(report.to_retry),
+                "n_to_retry": len(report.to_retry),  # échecs + incomplets, sans `running`
                 "failed": report.failed,
                 "partial": report.partial,
                 "running": report.running,

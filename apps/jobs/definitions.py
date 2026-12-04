@@ -167,7 +167,7 @@ def _run_backfill_sentinel(args: Namespace) -> None:
         source_version=args.source_version,
         io_threads=args.io_threads,
     )
-    broken = sorted(report.failed + report.partial)
+    broken = report.to_retry
     if broken:
         # Code de sortie 1 : visible par systemd / le shell. Relancer la même
         # commande ne refait que ces mois (les autres sont déjà en success). Les mois
