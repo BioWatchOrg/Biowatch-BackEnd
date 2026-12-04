@@ -11,6 +11,7 @@ from .job_runs import (
     record_zone_errors,
 )
 from .models import (
+    IucnTaxa,
     JobRun,
     JobRunZoneError,
     OsmFeaturesByZone,
@@ -32,6 +33,7 @@ __all__ = [
     "OsmFeaturesByZone",
     "ProtectedAreasByZone",
     "SpeciesFeaturesByZone",
+    "IucnTaxa",
     "SpeciesOccurrencesRaw",
     "StressScoreByZone",
     "JobRun",
