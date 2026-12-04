@@ -513,6 +513,17 @@ def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
     assert seen["io_threads"] == 16
 
 
+def test_update_gbif_occurrences_dispatches_the_aoi(monkeypatch):
+    """La sous-commande transmet `--aoi` à `update_gbif_occurrences`."""
+    import jobs.definitions as definitions
+
+    seen = {}
+    monkeypatch.setattr(definitions, "update_gbif_occurrences", lambda **kw: seen.update(kw))
+    args = build_parser().parse_args(["update_gbif_occurrences", "--aoi", "idf"])
+    args._run(args)
+    assert seen == {"aoi_label": "idf"}
+
+
 def test_extract_sentinel_explicit_bucket(monkeypatch):
     import jobs.definitions as definitions
 

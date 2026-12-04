@@ -88,6 +88,18 @@ def test_unlock_still_runs_when_the_body_raises(caplog):
     conn.close.assert_called_once()
 
 
+def test_acquire_error_closes_the_connection_and_reraises():
+    """Base injoignable à l'acquisition : la connexion est rendue, l'erreur remonte telle quelle."""
+    engine, conn = _fake_engine(RuntimeError("db down"))
+
+    with pytest.raises(RuntimeError, match="db down"):
+        with _run_lock(engine, "k1"):
+            pytest.fail("the body must not run")  # pragma: no cover
+
+    conn.close.assert_called_once()
+    assert conn.execute.call_count == 1  # jamais de unlock d'un verrou qu'on n'a pas pris
+
+
 def test_lock_not_acquired_raises_and_closes_without_unlocking():
     engine, conn = _fake_engine(False)
 

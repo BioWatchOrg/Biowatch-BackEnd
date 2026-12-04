@@ -155,6 +155,17 @@ def test_dbname_query_parameter_cannot_bypass_the_suffix_check(clean_env):
         _build_database_url()
 
 
+def test_repeated_dbname_parameter_checks_the_last_one(clean_env):
+    """Paramètre `dbname` répété : libpq garde le dernier, c'est lui qui est contrôlé."""
+    clean_env.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://u:p@127.0.0.1:5432/biowatch_dev"
+        "?dbname=biowatch_dev&dbname=biowatch_prod",
+    )
+    with pytest.raises(DatabaseEnvMismatchError, match="biowatch_prod"):
+        _build_database_url()
+
+
 @pytest.mark.parametrize(
     "url",
     [

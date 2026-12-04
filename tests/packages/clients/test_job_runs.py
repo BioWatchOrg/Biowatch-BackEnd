@@ -69,6 +69,29 @@ def test_marks_failed_and_reraises(engine):
     assert run.ended_at is not None
 
 
+def test_failed_status_write_error_does_not_mask_the_job_error(engine, monkeypatch, caplog):
+    """Si écrire le statut `failed` échoue aussi, l'erreur du job reste celle qui remonte.
+
+    La ligne reste `running` (reprise au prochain run) et l'échec d'écriture est journalisé.
+    """
+    import logging
+
+    import clients.db.job_runs as job_runs_module
+
+    def broken_finish(*args, **kwargs):
+        raise RuntimeError("status write failed")
+
+    monkeypatch.setattr(job_runs_module, "_finish_run", broken_finish)
+
+    with caplog.at_level(logging.ERROR, logger="clients.db.job_runs"):
+        with pytest.raises(ValueError, match="boom"):
+            with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine):
+                raise ValueError("boom")
+
+    assert _get_run(engine).status == "running"
+    assert "job.status_write_error" in [getattr(r, "event", None) for r in caplog.records]
+
+
 def test_yielded_session_commits_on_success(engine):
     with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine) as (run, session):
         session.execute(text("INSERT INTO probe (val) VALUES ('x')"))
