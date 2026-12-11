@@ -216,3 +216,38 @@ autre modification. Voir `infra/vps/README.md`, « Déploiement des jobs ».
 ---
 
 
+
+## API (`apps/api`, FastAPI)
+
+### Lancer en local
+
+```bash
+uv run biowatch-api                 # env dev, écoute sur 127.0.0.1:8000
+uv run biowatch-api --debug         # logs DEBUG
+curl http://127.0.0.1:8000/health   # {"status":"ok"}
+```
+
+Documentation interactive (OpenAPI) : http://127.0.0.1:8000/docs.
+
+Configuration dans `.env.dev` (voir `.env.dev.example`) : `API_CORS_ORIGINS` (origines du
+frontend autorisées, séparées par des virgules, ex. `http://localhost:5173`), `API_HOST`
+(défaut `127.0.0.1` : l'API n'est jamais exposée directement, Nginx ou un tunnel SSH la
+sert), `API_PORT` (défaut `8000`).
+
+### Conventions
+
+- **Un sous-package par domaine** (`apps/api/<domaine>/`) : `router.py` (routes, sans
+  logique), `service.py` (logique, lecture de la base via `clients`), `schemas.py`
+  (Pydantic). Brancher le router du domaine dans `_v1_router()` (`apps/api/main.py`) :
+  toutes les routes métier sont sous `/v1`. `/health` est hors version (sonde d'infra) et ne
+  touche pas la base.
+- **Erreurs** : un service lève `NotFoundError` (404) ou `BadRequestError` (400) de
+  `api.errors`, jamais de `JSONResponse` à la main. Toutes les erreurs ont le même corps :
+  `{"error": {"status", "code", "message", "request_id", "details"}}`. Un paramètre invalide
+  donne 400 (pas le 422 par défaut de FastAPI), une exception non gérée 500 sans détail
+  interne (la trace est dans les logs).
+- **Logs** : JSON via `clients.setup_logging(service="biowatch-api")`. Chaque requête reçoit
+  un `request_id`, présent dans tous ses logs et dans l'en-tête de réponse `X-Request-ID` ;
+  une ligne `api.request` (méthode, chemin, statut, `duration_ms`) par requête.
+- **GeoJSON** : réponses cartographiques typées avec `api.geojson.FeatureCollection[P]` /
+  `Feature[P]`, où `P` est le modèle Pydantic des `properties` de l'endpoint.

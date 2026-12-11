@@ -359,8 +359,31 @@ pays).
 
 ---
 
+## Scaffolding API (`apps/api`)
+
+À réutiliser par chaque endpoint métier, pas à réécrire (conventions détaillées dans le
+README, section « API ») :
+
+- `api.main.create_app(settings=None) -> FastAPI` — l'app complète (handlers d'erreurs,
+  `RequestContextMiddleware`, CORS, routers). Sans effet de bord : c'est elle qu'on passe au
+  `TestClient` dans les tests. Les routers des domaines se branchent dans `_v1_router()`
+  (préfixe `/v1`).
+- `api.errors.NotFoundError(message)` (404), `api.errors.BadRequestError(message)` (400) —
+  à lever depuis un service ; rendues au format commun `ErrorResponse`
+  (`{"error": {"status", "code", "message", "request_id", "details"}}`).
+  `ErrorResponse` se cite dans `responses=` d'une route pour la doc OpenAPI.
+- `api.geojson.Feature[P]`, `api.geojson.FeatureCollection[P]`, `api.geojson.Geometry` —
+  schemas de réponse GeoJSON, génériques sur le modèle Pydantic `P` des `properties`. La
+  géométrie vient de `geo.cell_to_geojson`.
+- `api.settings.load_settings() -> ApiSettings` — `API_CORS_ORIGINS`, `API_HOST`,
+  `API_PORT` ; lève `ApiConfigError` si une valeur est invalide.
+- `request_id` : posé par `api.middleware.RequestContextMiddleware` dans
+  `clients.request_id_var` ; ne jamais le générer ni le passer à la main.
+
+---
+
 ## Pas encore de fonctions communes
 
-`packages/scoring`, `packages/ml`, `apps/api` sont encore des packages stubs (seul un
-`__init__.py` vide) au moment de la rédaction de ce fichier — rien à réutiliser depuis eux
-pour l'instant.
+`packages/scoring` et `packages/ml` sont encore des packages stubs (seul un `__init__.py`
+vide) au moment de la rédaction de ce fichier — rien à réutiliser depuis eux pour
+l'instant.
