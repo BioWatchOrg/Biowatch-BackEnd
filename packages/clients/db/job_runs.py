@@ -93,6 +93,9 @@ def _run_lock(engine: Engine | None, idempotency_key: str) -> Iterator[None]:
     Connexion dédiée en AUTOCOMMIT (aucune transaction ouverte pendant le run).
     Libération explicite : fermer la connexion ne fait que la rendre au pool, et un
     verrou de session survit au retour au pool. Hors PostgreSQL (tests SQLite) : no-op.
+
+    Suppose une connexion directe à PostgreSQL : un pooler en mode transaction (PgBouncer)
+    ne garde pas un verrou de session d'une requête à l'autre, le verrou n'y tiendrait pas.
     """
     eng = engine or get_engine()
     if eng.dialect.name != "postgresql":
@@ -103,7 +106,8 @@ def _run_lock(engine: Engine | None, idempotency_key: str) -> Iterator[None]:
     conn = eng.connect().execution_options(isolation_level="AUTOCOMMIT")
     try:
         acquired = conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": lock_key}).scalar()
-    except Exception:
+    except BaseException:
+        # BaseException : un Ctrl+C pendant l'acquisition ne doit pas laisser la connexion ouverte.
         conn.close()
         raise
     if not acquired:

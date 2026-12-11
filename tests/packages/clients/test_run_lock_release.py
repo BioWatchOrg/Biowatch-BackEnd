@@ -24,7 +24,7 @@ def _fake_engine(*results):
     conn = MagicMock()
     answers = []
     for item in results:
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             answers.append(item)
         else:
             res = MagicMock()
@@ -98,6 +98,17 @@ def test_acquire_error_closes_the_connection_and_reraises():
 
     conn.close.assert_called_once()
     assert conn.execute.call_count == 1  # jamais de unlock d'un verrou qu'on n'a pas pris
+
+
+def test_interrupt_during_acquire_still_closes_the_connection():
+    """Ctrl+C pendant l'acquisition (`KeyboardInterrupt`, pas une `Exception`) : pas de fuite."""
+    engine, conn = _fake_engine(KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        with _run_lock(engine, "k1"):
+            pytest.fail("the body must not run")  # pragma: no cover
+
+    conn.close.assert_called_once()
 
 
 def test_lock_not_acquired_raises_and_closes_without_unlocking():

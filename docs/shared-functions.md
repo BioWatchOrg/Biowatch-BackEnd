@@ -96,7 +96,8 @@ packages (voir CLAUDE.md, "Documentation").
   `get_engine()` uniquement** : un appelant qui passe son propre `engine` doit le créer avec
   `connect_args=KEEPALIVE_CONNECT_ARGS` (`clients.db.session`). Ils **ne protègent pas** d'un
   tunnel SSH dont le tronçon distant tombe : ajouter `-o ServerAliveInterval=30 -o
-  ExitOnForwardFailure=yes` à la commande `ssh -L`. Marque
+  ExitOnForwardFailure=yes` à la commande `ssh -L`. Le verrou suppose une connexion directe à
+  PostgreSQL : un pooler en mode transaction (PgBouncer) ne le tiendrait pas. Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.
