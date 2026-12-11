@@ -516,6 +516,47 @@ def test_pending_failure_on_one_import_does_not_block_the_others(engine, fakes):
     assert other not in fakes.schemas
 
 
+def test_pending_import_running_elsewhere_is_reported_not_failed(
+    engine, fakes, monkeypatch, caplog
+):
+    """Un autre run tient la clé de cet import (#102) : ni échec ni ERROR, les autres continuent."""
+    from contextlib import contextmanager
+
+    from clients import JobAlreadyRunning
+
+    other = "osm_tmp_idf_2017_bbbbbbbb"
+    _add_import(engine, bucket="2016", started_at=NOW - datetime.timedelta(days=1))
+    _add_import(engine, bucket="2017", schema=other)
+    fakes.schemas.add(other)
+
+    real_job_run = osm_features.job_run
+
+    @contextmanager
+    def job_run_with_a_live_run_on_2016(*args, **kwargs):
+        if kwargs.get("bucket_id") == "2016":
+            raise JobAlreadyRunning(kwargs["idempotency_key"])
+        with real_job_run(*args, **kwargs) as handle:
+            yield handle
+
+    monkeypatch.setattr(osm_features, "job_run", job_run_with_a_live_run_on_2016)
+
+    report = osm_compute_features_pending(engine=engine)
+
+    assert report.running == ["idf/2016"]
+    assert report.failed == []
+    assert report.computed == ["idf/2017"]  # l'import en cours ne bloque pas les autres
+    assert SCHEMA in fakes.schemas  # son schéma reste, celui qui le calcule en a besoin
+    assert [
+        r.levelname
+        for r in caplog.records
+        if r.__dict__.get("event") == "osm_features.import_running"
+    ] == ["WARNING"]
+    assert not [
+        r for r in caplog.records if r.__dict__.get("event") == "osm_features.import_failed"
+    ]
+    assert [r.bucket_id for r in _compute_runs(engine)] == ["2017"]  # aucun run `failed` créé
+
+
 def test_pending_retries_a_failed_import(engine, fakes):
     _add_import(engine)
     fakes.grid = set()

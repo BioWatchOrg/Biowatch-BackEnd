@@ -90,7 +90,7 @@ Layout (chaque dossier est un package Python installé en éditable) :
 - `packages/geo/` — H3, intersections, conversions GeoJSON / WKT / PostGIS
 - `packages/sentinel/` — calcul des indices Sentinel-2 par cellule (pixels → indices → moyennes H3), calcul pur ; le job qui l'orchestre vit dans `apps/jobs/sentinel/`
 - `packages/species/` — logique métier biodiversité (ingestion GBIF, agrégation par zone)
-- `packages/protected_areas/` — aires protégées par cellule (dates, couverture, fermetures d'une édition à l'autre), calcul pur ; le job qui l'orchestre vit dans `apps/jobs/pipelines/protected_areas.py` (ADR-009)
+- `packages/protected_areas/` — aires protégées par cellule (dates, couverture, fermetures d'une édition à l'autre), calcul pur ; le job qui l'orchestre vit dans `apps/jobs/pipelines/protected_areas.py` (ADR-011)
 
 Quand tu proposes du code, **respecter cette séparation**. Pas de logique scoring dans `apps/api`, pas d'accès DB direct dans `packages/scoring`, etc.
 

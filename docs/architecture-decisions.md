@@ -755,7 +755,130 @@ l'extraction Sentinel-2), plutôt qu'une unité par job écrite à la main.
 
 ---
 
-## ADR-009 — Aires protégées : archives INPN, une ligne par zone et par type, `valid_to` déduit d'une édition à l'autre
+## ADR-009 — `job_run` : verrou advisory PostgreSQL contre les exécutions simultanées d'une même clé (#102)
+
+**Statut** : actif
+
+**Contexte**
+
+`job_run` reprenait tout run non-`success`, y compris un run `running` qui tourne réellement.
+Deux exécutions simultanées de la même `idempotency_key` (timer systemd + lancement manuel,
+deux backfills) se marchaient dessus : schéma `osm_tmp_*` supprimé en cours d'import, double
+calcul Sentinel, `started_at` et erreurs de zone écrasés. Les runs viennent de machines
+différentes (VPS, poste de backfill via tunnel SSH) : un verrou de fichier ne convient pas.
+
+**Décision**
+
+`job_run` prend un `pg_try_advisory_lock` par clé, sur une connexion dédiée en `AUTOCOMMIT`,
+**avant** d'écrire quoi que ce soit, et le tient jusqu'à la fin du run. Un second run de la même
+clé lève `JobAlreadyRunning` sans toucher à la ligne `job_runs` du premier. Le CLI traduit
+l'exception à un seul endroit : WARNING `cli.already_running` + code de sortie **75**
+(`EX_TEMPFAIL`), que les unités systemd déclarent en `SuccessExitStatus=75` (un chevauchement
+n'est pas une unité en échec). La clé du verrou est un entier 64 bits tiré de
+`sha256("biowatch:job_run:" + idempotency_key)`. Hors PostgreSQL (tests SQLite), le verrou est un
+no-op.
+
+**Pourquoi**
+
+- Aucune migration de schéma, aucune transaction ouverte pendant le run, et PostgreSQL libère le
+  verrou si le process meurt : un run `running` sans verrou est un run mort, repris comme avant.
+- `SELECT … FOR UPDATE NOWAIT` sur la ligne `job_runs` écarté : la ligne n'existe pas au premier
+  run, il faudrait une transaction ouverte pendant tout le run, et les écritures de statut (autre
+  transaction) se bloqueraient sur leur propre verrou.
+- Heartbeat / bail (`heartbeat_at` + thread) écarté : migration, thread et seuils à régler pour
+  un besoin que le verrou couvre sans rien persister.
+- Le défaut est commun à tous les jobs, donc corrigé dans `job_run` : tous les sites d'appel
+  sont couverts (6 au moment de l'ADR : grille H3, GBIF, extraction Sentinel, import OSM,
+  calcul des features OSM, IUCN, plus les orchestrateurs backfill et `osm_import_scheduled`),
+  pas les 3 cités par le ticket. **Tout nouveau site d'appel de `job_run` doit laisser
+  `JobAlreadyRunning` remonter jusqu'au CLI**, ou la traiter explicitement (comme un
+  orchestrateur qui boucle sur plusieurs runs) : un `except Exception` autour d'un `job_run` la
+  compterait comme un échec.
+
+**Choix associés**
+
+- `JobAlreadyRunning` est distincte de `JobAlreadySucceeded` : « fait » et « pas fait, quelqu'un
+  s'en occupe » ne se traitent pas pareil. Les jobs la laissent remonter au CLI.
+- Backfill Sentinel : un mois « en cours ailleurs » va dans `BackfillReport.running`, **hors**
+  `to_retry` (le rejouer de force entrerait en collision avec le run qui le traite). Sortie 1 s'il
+  reste des échecs / incomplets, 75 s'il ne reste que des mois `running`.
+- `osm_import_scheduled` relance l'exception sans le log `region_failed` : une région en cours
+  n'est pas un échec.
+- Keepalives TCP sur l'engine de `get_engine()` (`KEEPALIVE_CONNECT_ARGS`).
+
+**Limites assumées**
+
+- **Exclusion « au mieux ».** Si la connexion du verrou tombe en plein run, PostgreSQL libère le
+  verrou, le run continue et finit `success` ; un second run peut démarrer entre-temps. C'est
+  seulement détecté à la libération (ERROR `job.lock_lost` / `job.lock_release_error`). Les
+  keepalives couvrent NAT et pare-feu sur l'engine de `get_engine()` uniquement, **pas** un
+  tunnel `ssh -L` dont le tronçon distant tombe (ajouter `-o ServerAliveInterval=30 -o
+  ExitOnForwardFailure=yes`).
+- Suppose une connexion directe à PostgreSQL : un pooler en mode transaction (PgBouncer) ne
+  tiendrait pas un verrou de session.
+- Un run bloqué qui garde son verrou fait sortir tous les déclenchements suivants en 75, et
+  `SuccessExitStatus=75` garde l'unité verte : un job coincé devient invisible tant qu'aucune
+  alerte ne surveille des `cli.already_running` répétés. `TimeoutStartSec=6h` finit par tuer le
+  process, ce qui libère le verrou.
+- `osm_import_scheduled` abandonne le mois si la région choisie est déjà en cours, au lieu
+  d'essayer la suivante.
+
+**Remise en cause**
+
+À revoir si la perte du verrou en cours de run se produit en pratique (re-vérifier le verrou
+avant le commit et marquer le run `partial` / `failed`), si un pooler en mode transaction est
+introduit, ou si l'absence d'alerte sur les runs bloqués masque un mois manquant.
+
+---
+
+## ADR-010 — Calcul OSM : un run `partial` est final et supprime le schéma brut
+
+**Statut** : actif (dérogation à la règle « `partial` → retry » de `CLAUDE.md`, à valider en
+review de #107)
+
+**Contexte**
+
+Le calcul des features OSM (#38) lit un schéma `osm_tmp_*` importé par #35 (plusieurs Go
+pour une région), écrit `osm_features_by_zone` puis doit supprimer le schéma (« cleanup
+obligatoire »). La règle d'idempotence du projet dit qu'un run `partial` peut être relancé ;
+relancer suppose de garder les données brutes.
+
+**Décision**
+
+1. Seules les erreurs **dues aux données d'une zone** sont des erreurs de zone : SQLSTATE
+   `XX000` (erreurs GEOS de PostGIS : `TopologyException`, géométrie invalide — vérifié sur
+   PostGIS 3.4) et classe `22` (`data_exception`). Elles vont dans `job_run_zone_errors` et
+   le run finit `partial`.
+2. Toute autre erreur (timeout `57014`, disque/mémoire `53xxx`, deadlock `40P01`, connexion
+   perdue…) fait échouer le run (`failed`) : rollback, schéma **conservé**, retry au prochain
+   timer.
+3. Un run `partial` est **final** côté scheduler : ses lignes sont gardées et le schéma est
+   supprimé, comme après un `success`.
+
+**Pourquoi**
+
+- Une erreur GEOS sur une zone est déterministe : même donnée, même requête, même échec.
+  Relancer chaque nuit ne corrigerait rien et garderait indéfiniment des Go de données brutes.
+- Le point 1 garantit qu'un incident d'infrastructure ne peut pas finir en `partial` : les
+  données brutes ne sont jamais supprimées après une erreur transitoire.
+
+**Limites assumées**
+
+- Les zones en échec d'un `partial` restent sans ligne jusqu'au réimport suivant (nouveau
+  `STYLE_VERSION`, ou bucket suivant). Elles sont listées dans `job_run_zone_errors`.
+- `XX000` est le code générique `internal_error` de PostgreSQL : une erreur interne non
+  géométrique serait aussi comptée comme erreur de zone. Elles sont rares, et une proportion
+  anormale de zones en échec reste visible (statut `partial`, code de sortie != 0).
+
+**Remise en cause**
+
+Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
+réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
+avec un nombre de retries borné.
+
+---
+
+## ADR-011 — Aires protégées : archives INPN, une ligne par zone et par type, `valid_to` déduit d'une édition à l'autre
 
 **Statut** : actif
 
@@ -841,48 +964,3 @@ fin de protection. Les anciennes URL de téléchargement et le WMS ne répondent
 À revoir si l'INPN republie une API ou un historique des éditions, si le score a besoin d'un
 autre type de protection (étendre `PROTECTED_AREA_TYPES` et le filtre du lecteur), ou si les
 dates fusionnées faussent le sous-indice (passer alors à une ligne par période de couverture).
-
-## ADR-010 — Calcul OSM : un run `partial` est final et supprime le schéma brut
-
-**Statut** : actif (dérogation à la règle « `partial` → retry » de `CLAUDE.md`, à valider en
-review de #107)
-
-**Contexte**
-
-Le calcul des features OSM (#38) lit un schéma `osm_tmp_*` importé par #35 (plusieurs Go
-pour une région), écrit `osm_features_by_zone` puis doit supprimer le schéma (« cleanup
-obligatoire »). La règle d'idempotence du projet dit qu'un run `partial` peut être relancé ;
-relancer suppose de garder les données brutes.
-
-**Décision**
-
-1. Seules les erreurs **dues aux données d'une zone** sont des erreurs de zone : SQLSTATE
-   `XX000` (erreurs GEOS de PostGIS : `TopologyException`, géométrie invalide — vérifié sur
-   PostGIS 3.4) et classe `22` (`data_exception`). Elles vont dans `job_run_zone_errors` et
-   le run finit `partial`.
-2. Toute autre erreur (timeout `57014`, disque/mémoire `53xxx`, deadlock `40P01`, connexion
-   perdue…) fait échouer le run (`failed`) : rollback, schéma **conservé**, retry au prochain
-   timer.
-3. Un run `partial` est **final** côté scheduler : ses lignes sont gardées et le schéma est
-   supprimé, comme après un `success`.
-
-**Pourquoi**
-
-- Une erreur GEOS sur une zone est déterministe : même donnée, même requête, même échec.
-  Relancer chaque nuit ne corrigerait rien et garderait indéfiniment des Go de données brutes.
-- Le point 1 garantit qu'un incident d'infrastructure ne peut pas finir en `partial` : les
-  données brutes ne sont jamais supprimées après une erreur transitoire.
-
-**Limites assumées**
-
-- Les zones en échec d'un `partial` restent sans ligne jusqu'au réimport suivant (nouveau
-  `STYLE_VERSION`, ou bucket suivant). Elles sont listées dans `job_run_zone_errors`.
-- `XX000` est le code générique `internal_error` de PostgreSQL : une erreur interne non
-  géométrique serait aussi comptée comme erreur de zone. Elles sont rares, et une proportion
-  anormale de zones en échec reste visible (statut `partial`, code de sortie != 0).
-
-**Remise en cause**
-
-Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
-réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
-avec un nombre de retries borné.

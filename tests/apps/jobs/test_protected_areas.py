@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import jobs.pipelines.protected_areas as job
 import pytest
-from clients import DatabaseConfigError, JobAlreadySucceeded
+from clients import DatabaseConfigError, JobAlreadyRunning, JobAlreadySucceeded
 from clients.inpn import InpnError, InpnSite, InpnSource
 from core import ENV_VAR
 from geo import cell_to_polygon, compute_h3_cells, reproject
@@ -195,6 +195,21 @@ def test_an_unchanged_archive_is_skipped_without_download(inpn, monkeypatch):
     monkeypatch.setattr(job, "job_run", already_done)
 
     assert job.update_protected_areas(AOI, ["reserve"], resolution=RES) == {"reserve": "skipped"}
+    assert inpn.downloads == []
+
+
+def test_a_type_running_elsewhere_is_not_a_failure(inpn, monkeypatch):
+    """#102 : un autre run tient la clé de ce type ; on passe au suivant, sans téléchargement."""
+    inpn.editions = {"reserve": EDITION_3}
+
+    @contextmanager
+    def held_by_another_run(job_name, scope, idempotency_key, engine=None):
+        raise JobAlreadyRunning(idempotency_key)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(job, "job_run", held_by_another_run)
+
+    assert job.update_protected_areas(AOI, ["reserve"], resolution=RES) == {"reserve": "running"}
     assert inpn.downloads == []
 
 

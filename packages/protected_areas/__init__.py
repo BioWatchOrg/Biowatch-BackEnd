@@ -1,4 +1,4 @@
-"""Aires protégées par zone H3 : fonctions pures, sans I/O (ADR-009).
+"""Aires protégées par zone H3 : fonctions pures, sans I/O (ADR-011).
 
 Datation des sites, couverture par zone et report des fermetures d'une édition
 à la suivante. L'orchestration (téléchargement INPN, écriture en base, job_run)

@@ -12,6 +12,7 @@ c'est elle qui génère son timer systemd en prod. `None` = lancé à la main. N
 planifier un job que si sa documentation fixe la fréquence.
 """
 
+import logging
 from argparse import ArgumentParser, Namespace
 
 from clients import DEFAULT_IO_THREADS, init_db
@@ -20,6 +21,7 @@ from geo import generate_h3_grid
 from protected_areas import DEFAULT_MAX_CLOSED_SHARE, PROTECTED_AREA_TYPES
 from species import update_gbif_occurrences
 
+from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.pipelines import update_iucn_taxonomy, update_protected_areas
 from jobs.pipelines.osm_features import osm_compute_features_pending
 from jobs.pipelines.osm_import import osm_import_scheduled, osm_import_snapshot
@@ -31,6 +33,8 @@ from jobs.sentinel import (
     month_range,
     previous_month_bucket,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _configure_generate_h3_grid(parser: ArgumentParser) -> None:
@@ -213,16 +217,31 @@ def _run_backfill_sentinel(args: Namespace) -> None:
         source_version=args.source_version,
         io_threads=args.io_threads,
     )
-    if report.to_retry:
-        # Code de sortie != 0 : visible par systemd / le shell. Relancer la même
-        # commande ne refait que ces mois (les autres sont déjà en success).
+    broken = report.to_retry
+    if broken:
+        # Code de sortie 1 : visible par systemd / le shell. Relancer la même
+        # commande ne refait que ces mois (les autres sont déjà en success). Les mois
+        # « en cours ailleurs » sont listés mais pas dans la commande : les rejouer
+        # entrerait de nouveau en collision avec le run qui les traite.
         raise SystemExit(
-            f"backfill_sentinel : {len(report.to_retry)} mois à relancer "
+            f"backfill_sentinel : {len(broken)} mois à relancer "
             f"(échec : {', '.join(report.failed) or 'aucun'} ; "
-            f"incomplets : {', '.join(report.partial) or 'aucun'}).\n"
+            f"incomplets : {', '.join(report.partial) or 'aucun'} ; "
+            f"en cours ailleurs : {', '.join(report.running) or 'aucun'}).\n"
             f"Pour ne relancer que ceux-là : uv run biowatch-jobs backfill_sentinel "
-            f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(report.to_retry)}"
+            f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(broken)}"
         )
+    if report.running:
+        # Rien en échec : seulement des mois qu'un autre run traite. Même code que le job
+        # unique (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "backfill_sentinel : months running elsewhere, nothing failed",
+            extra={
+                "event": "backfill_sentinel.running_elsewhere",
+                "context": {"aoi": args.aoi, "running": report.running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
 
 
 def _configure_backfill_sentinel(parser: ArgumentParser) -> None:
@@ -353,8 +372,20 @@ def _run_osm_compute_features(args: Namespace) -> None:
         raise SystemExit(
             f"osm_compute_features : en échec (retentés au prochain run) : "
             f"{', '.join(report.failed) or 'aucun'} ; "
-            f"partiels (voir job_run_zone_errors) : {', '.join(report.partial) or 'aucun'}"
+            f"partiels (voir job_run_zone_errors) : {', '.join(report.partial) or 'aucun'} ; "
+            f"en cours ailleurs : {', '.join(report.running) or 'aucun'}"
         )
+    if report.running:
+        # Rien en échec : seulement des imports qu'un autre run calcule déjà. Même code que
+        # les autres jobs (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "osm_compute_features : imports running elsewhere, nothing failed",
+            extra={
+                "event": "osm_compute_features.running_elsewhere",
+                "context": {"running": report.running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
 
 
 register(
@@ -403,6 +434,18 @@ def _run_update_protected_areas(args: Namespace) -> None:
         # Code de sortie != 0 : systemd marque l'unité en échec (visible, alertable).
         # Relancer la même commande ne refait que ces types (les autres sont en success).
         raise SystemExit(f"update_protected_areas : à relancer pour {', '.join(to_retry)}")
+    running = [area_type for area_type, status in statuses.items() if status == "running"]
+    if running:
+        # Rien en échec : seulement des types qu'un autre run traite déjà. Même code que
+        # les autres jobs (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "update_protected_areas : types running elsewhere, nothing failed",
+            extra={
+                "event": "update_protected_areas.running_elsewhere",
+                "context": {"running": running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
 
 
 def _configure_update_protected_areas(parser: ArgumentParser) -> None:
@@ -467,7 +510,7 @@ register(
         name="update_protected_areas_monthly",
         help="Run mensuel planifié : update_protected_areas sur l'AOI idf, les trois types.",
         run=_run_update_protected_areas_monthly,
-        # ADR-009 : le 12 de chaque mois, hors des nuits Sentinel (5 au 10) et de
+        # ADR-011 : le 12 de chaque mois, hors des nuits Sentinel (5 au 10) et de
         # l'import OSM (le 5). Une archive inchangée est sautée après un simple HEAD ;
         # un type en échec est retenté le mois suivant.
         schedule="*-*-12 03:00:00 Europe/Paris",

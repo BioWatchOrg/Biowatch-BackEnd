@@ -158,7 +158,7 @@ enregistrée dans `job_run_zone_errors` pour ses cellules.
 
 ### Aires protégées (Natura 2000, réserves naturelles, ZNIEFF I)
 Part de chaque cellule H3 couverte par chaque type d'aire protégée, depuis les archives de
-l'INPN (voir ADR-009 dans `docs/architecture-decisions.md`). Résultat dans
+l'INPN (voir ADR-011 dans `docs/architecture-decisions.md`). Résultat dans
 `protected_areas_by_zone`. La grille H3 de l'AOI doit exister, à la même résolution.
 ```bash
 uv run biowatch-jobs update_protected_areas --aoi idf                   # les trois types

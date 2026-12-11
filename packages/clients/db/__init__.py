@@ -1,6 +1,7 @@
 from .base import Base
 from .init_db import init_db
 from .job_runs import (
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     RunContext,
     RunRecord,
@@ -48,6 +49,7 @@ __all__ = [
     "record_zone_errors",
     "get_failed_zones",
     "get_run_status",
+    "JobAlreadyRunning",
     "get_runs",
     "JobAlreadySucceeded",
     "RunContext",

@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 
 from clients import (
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     create_schema,
     drop_schema,
@@ -203,6 +204,10 @@ def osm_import_scheduled(bucket: str | None = None, engine: Engine | None = None
     )
     try:
         osm_import_snapshot(aoi_label, bucket, engine=engine)
+    except JobAlreadyRunning:
+        # Un autre run importe déjà cette région : pas un échec de la région, le CLI
+        # journalise et sort en 75.
+        raise
     except Exception as e:
         logger.error(
             "scheduled OSM import failed, region will be retried after the others",

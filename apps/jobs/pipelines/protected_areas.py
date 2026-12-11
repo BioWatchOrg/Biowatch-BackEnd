@@ -1,4 +1,4 @@
-"""Job `update_protected_areas` : référentiels INPN → `protected_areas_by_zone` (ADR-009).
+"""Job `update_protected_areas` : référentiels INPN → `protected_areas_by_zone` (ADR-011).
 
     Archive INPN (Natura 2000, espaces protégés, ZNIEFF)
        │ 1. HEAD : date `Last-Modified` → source_version (archive inchangée ⇒ skip)
@@ -27,6 +27,7 @@ import httpx
 import shapely
 from clients import (
     DatabaseConfigError,
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     ProtectedAreasByZone,
     ZonesHex,
@@ -59,7 +60,8 @@ JOB_NAME = "update_protected_areas"
 
 # "partial" = au moins une zone en erreur (dans job_run_zone_errors, sans ligne) ;
 # "failed" = le type n'a rien écrit. Les deux sont à relancer.
-RunStatus = Literal["success", "partial", "skipped", "failed"]
+# "running" = un autre run tient la clé de ce type (#102) : ni échec ni à relancer.
+RunStatus = Literal["success", "partial", "skipped", "failed", "running"]
 
 
 class ProtectedAreasError(Exception):
@@ -268,6 +270,16 @@ def update_protected_areas(
             )
         except DatabaseConfigError:
             raise  # config cassée : inutile d'essayer les autres types, l'entrypoint la rapporte
+        except JobAlreadyRunning:
+            # Un autre run (timer + lancement manuel) traite déjà ce type : pas un échec.
+            statuses[area_type] = "running"
+            logger.warning(
+                "protected areas already being updated by another run, skipping this type",
+                extra={
+                    "event": "protected_areas.type_running",
+                    "context": {"aoi": aoi_label, "type": area_type},
+                },
+            )
         except Exception as e:
             # Une source en échec ne bloque pas les autres ; `job_run` a déjà
             # marqué le run `failed` si l'erreur est survenue dans son bloc.

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, select
 
-from clients import JobRun, JobRunZoneError
+from clients import JobAlreadyRunning, JobRun, JobRunZoneError
 from clients.osm import snapshot_for
 from clients.db.session import get_sessionmaker
 from jobs.pipelines import osm_import
@@ -260,3 +260,22 @@ def test_scheduler_defaults_to_current_year(engine, fakes, monkeypatch):
     osm_import_scheduled(engine=engine)
     (run,) = _runs(engine)
     assert run.bucket_id == "2026"
+
+
+def test_scheduler_already_running_region_is_not_logged_as_failed(
+    engine, fakes, monkeypatch, caplog
+):
+    """Une région en cours d'import ailleurs n'est pas un échec : pas d'event `region_failed`."""
+
+    def snapshot(*args, **kwargs):
+        raise JobAlreadyRunning("k")
+
+    monkeypatch.setattr(osm_import, "osm_import_snapshot", snapshot)
+
+    with caplog.at_level(logging.INFO, logger=osm_import.__name__):
+        with pytest.raises(JobAlreadyRunning):
+            osm_import_scheduled(bucket="2016", engine=engine)
+
+    assert [
+        r for r in caplog.records if getattr(r, "event", None) == "osm_import.region_failed"
+    ] == []

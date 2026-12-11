@@ -676,7 +676,7 @@ sudo systemd-run --wait --collect --unit=biowatch-osm-import-manual \
 Le job est idempotent : relancer un import déjà réussi ne fait rien. Un schéma laissé par un
 import qui a planté est supprimé puis réimporté au retry.
 
-## Aires protégées INPN mensuel (#37, ADR-009)
+## Aires protégées INPN mensuel (#37, ADR-011)
 
 Planifié par le registre : `update_protected_areas_monthly`, **le 12 de chaque mois à 03:00,
 heure de Paris** (hors des nuits Sentinel, du 5 au 10, et de l'import OSM, le 5). AOI `idf`,
