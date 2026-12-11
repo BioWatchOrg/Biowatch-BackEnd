@@ -676,6 +676,35 @@ sudo systemd-run --wait --collect --unit=biowatch-osm-import-manual \
 Le job est idempotent : relancer un import déjà réussi ne fait rien. Un schéma laissé par un
 import qui a planté est supprimé puis réimporté au retry.
 
+## Calcul des features OSM + cleanup (#38)
+
+Planifié par le registre : `osm_compute_features`, **chaque nuit à 05:00, heure de Paris**.
+Pas de file de messages : le job lit `job_runs`, prend les imports `osm_import_snapshot` en
+`success` pas encore calculés, remplit `osm_features_by_zone` (UPSERT, une ligne par zone H3
+au `default_res` de l'AOI) puis **supprime le schéma `osm_tmp_*`**. Sans import en attente,
+il ne fait rien ; un import encore en cours à 05:00 est calculé la nuit suivante.
+
+| Run de calcul | Lignes | Schéma `osm_tmp_*` | Suite |
+|---|---|---|---|
+| `success` | toutes les zones | supprimé | — |
+| `partial` | zones mesurées | supprimé | uniquement sur erreur de données (GEOS, géométrie invalide), déterministe : zones dans `job_run_zone_errors`, pas de retry auto (ADR-010) |
+| `failed` | aucune (rollback) | **conservé** | toute autre erreur (timeout, connexion, disque…) : retenté la nuit suivante |
+
+Code de sortie != 0 si un import est `failed` ou `partial` (unité systemd en échec). Un import
+réussi dont le schéma a disparu sans calcul émet `osm_features.schema_missing` : il faut le
+réimporter (incrémenter `STYLE_VERSION`). Idem pour appliquer un nouveau `COMPUTE_VERSION` :
+les données brutes ne sont plus là une fois calculées. Les imports déjà calculés par une
+ancienne version ne sont pas signalés chaque nuit (seulement comptés dans `outdated`).
+
+```bash
+systemctl list-timers biowatch-job@osm_compute_features.timer
+sudo systemctl start biowatch-job@osm_compute_features   # lancer tout de suite
+journalctl -u biowatch-job@osm_compute_features -e       # logs JSON du dernier run
+```
+
+Prérequis : la grille H3 de l'AOI dans `zones_hex` (`generate_h3_grid`), sinon le run échoue
+et garde le schéma.
+
 ## Portée
 
 Ces scripts traitent #22, #28, #25, #26 (hors exposition) et #27. `AllowGroups` (posé
