@@ -676,6 +676,48 @@ sudo systemd-run --wait --collect --unit=biowatch-osm-import-manual \
 Le job est idempotent : relancer un import déjà réussi ne fait rien. Un schéma laissé par un
 import qui a planté est supprimé puis réimporté au retry.
 
+## Aires protégées INPN mensuel (#37, ADR-011)
+
+Planifié par le registre : `update_protected_areas_monthly`, **le 12 de chaque mois à 03:00,
+heure de Paris** (hors des nuits Sentinel, du 5 au 10, et de l'import OSM, le 5). AOI `idf`,
+résolution par défaut de l'AOI, trois types (`natura2000`, `reserve`, `znieff_type1`), un
+`job_run` par type : une source en échec ne bloque pas les deux autres.
+
+La plupart des mois, il ne se passe rien : un `HEAD` par archive INPN montre qu'elle n'a pas
+changé (`Last-Modified`) et le type est sauté en quelques secondes. Sur une nouvelle édition,
+l'archive est téléchargée sous `/var/lib/biowatch/jobs` (~590 Mo pour les trois types),
+lue puis supprimée ; compter quelques minutes. Un type `failed` ou `partial` fait sortir
+l'unité en échec (code ≠ 0) et il est retenté au run suivant, ou à la main.
+
+Garde-fous : `memory_max="450M"` déclaré sur le job (pic mesuré ~300 Mo pour l'IDF), plus les
+limites communes de `biowatch-job@.service`. Si une nouvelle édition ferait fermer plus de
+20 % des zones ouvertes d'un type (à partir de 10 fermetures), ce type échoue **sans rien
+écrire** (`TooManyClosuresError`, event `protected_areas.type_failed`) : archive tronquée ou
+lecture incomplète probable. Si la baisse est réelle, relancer ce type à la main avec
+`--max_closed_share 1` (commande ci-dessous).
+
+Prérequis : grille H3 `idf` résolution 8 en base (la même que Sentinel). Rien à ajouter dans
+`/etc/biowatch/jobs.env` : les archives INPN sont publiques, sans jeton.
+
+```bash
+systemctl list-timers biowatch-job@update_protected_areas_monthly.timer
+sudo systemctl start biowatch-job@update_protected_areas_monthly   # lancer tout de suite
+journalctl -u biowatch-job@update_protected_areas_monthly -e       # logs JSON du dernier run
+```
+
+Relance manuelle d'un type avec le garde-fou levé, avec le même compte, les mêmes fichiers
+d'environnement et le même bac à sable que les jobs planifiés :
+
+```bash
+sudo systemd-run --wait --collect --unit=biowatch-protected-areas-manual \
+  -p User=biowatch-jobs -p Group=biowatch-jobs \
+  -p EnvironmentFile=/etc/biowatch/jobs.env -p EnvironmentFile=/etc/biowatch/db-jobs.env \
+  -p WorkingDirectory=/opt/biowatch/app -p MemoryMax=450M \
+  -p ProtectSystem=strict -p ReadWritePaths=/var/lib/biowatch/jobs \
+  /opt/biowatch/app/.venv/bin/biowatch-jobs --env prod update_protected_areas \
+    --aoi idf --type reserve --max_closed_share 1
+```
+
 ## Calcul des features OSM + cleanup (#38)
 
 Planifié par le registre : `osm_compute_features`, **chaque nuit à 05:00, heure de Paris**.
