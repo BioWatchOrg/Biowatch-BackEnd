@@ -111,7 +111,7 @@ def fake_db(monkeypatch):
         captured["output_refs"].append(json.loads(run.output_ref))
 
     monkeypatch.setattr(job, "job_run", fake_job_run)
-    monkeypatch.setattr(job, "previous_protected_area_rows", lambda session, *args: (None, []))
+    monkeypatch.setattr(job, "_previous_protected_area_rows", lambda session, *args: (None, []))
     monkeypatch.setattr(job, "upsert", lambda session, model, rows: captured["rows"].extend(rows))
     monkeypatch.setattr(
         job,
@@ -229,7 +229,7 @@ def test_a_zone_in_error_keeps_its_previous_open_row(inpn, fake_db, monkeypatch)
     ]
     monkeypatch.setattr(
         job,
-        "previous_protected_area_rows",
+        "_previous_protected_area_rows",
         lambda session, *args: (build_source_version("reserve", EDITION_2), previous),
     )
 

@@ -784,13 +784,21 @@ fin de protection. Les anciennes URL de téléchargement et le WMS ne répondent
   ZNIEFF, `1982-01-01` à défaut.
 - **`valid_to`** : une zone couverte dans l'édition précédente et absente de la nouvelle est
   fermée à la date de la nouvelle édition. Chaque `source_version` porte un **état complet**
-  (lignes ouvertes + lignes fermées reportées) : le lecteur ne lit que la plus récente de
-  chaque type, puis filtre sur `valid_from` / `valid_to` à la date du bucket.
+  (lignes ouvertes + lignes fermées reportées) : le lecteur ne lit que la plus récente **par
+  (type, AOI)**, puis filtre sur `valid_from` / `valid_to` à la date du bucket. La table n'a
+  pas de colonne AOI : la `source_version` est commune à toutes les AOI d'un même type, et
+  deux AOI mises à jour à des dates différentes n'ont pas la même « plus récente ». Il faut
+  donc la chercher parmi les zones de l'AOI (jointure sur `zones_hex`), sans quoi une AOI
+  pas encore à jour paraîtrait non protégée. « Plus récente » = date de l'archive dans la
+  `source_version`, pas `computed_at` (un recalcul tardif d'une ancienne édition ne la rend
+  pas plus récente).
   Deux exceptions à la fermeture : une **zone en erreur** dans le run (`partial`) garde sa
   ligne ouverte précédente telle quelle (sa couverture est inconnue, pas nulle) ; avec la
   **même archive** (seule la version de calcul a changé), rien n'est fermé et une ligne
   ouverte qui disparaît est abandonnée : elle venait de l'ancien calcul, pas d'un
-  déclassement.
+  déclassement. Autre cas qui perd de l'historique : si une zone reste couverte mais que son
+  plus ancien site disparaît, `valid_from` devient plus récent (la date la plus ancienne vaut
+  pour toute la couverture fusionnée) ; l'ancienne date de début n'est ni reportée ni fermée.
 - **Garde-fou** : si une nouvelle édition ferait fermer plus de 20 % des zones ouvertes d'un
   type (à partir de 10 fermetures), le run échoue sans rien écrire (`--max_closed_share 1`
   pour forcer une baisse réelle).
@@ -833,3 +841,48 @@ fin de protection. Les anciennes URL de téléchargement et le WMS ne répondent
 À revoir si l'INPN republie une API ou un historique des éditions, si le score a besoin d'un
 autre type de protection (étendre `PROTECTED_AREA_TYPES` et le filtre du lecteur), ou si les
 dates fusionnées faussent le sous-indice (passer alors à une ligne par période de couverture).
+
+## ADR-010 — Calcul OSM : un run `partial` est final et supprime le schéma brut
+
+**Statut** : actif (dérogation à la règle « `partial` → retry » de `CLAUDE.md`, à valider en
+review de #107)
+
+**Contexte**
+
+Le calcul des features OSM (#38) lit un schéma `osm_tmp_*` importé par #35 (plusieurs Go
+pour une région), écrit `osm_features_by_zone` puis doit supprimer le schéma (« cleanup
+obligatoire »). La règle d'idempotence du projet dit qu'un run `partial` peut être relancé ;
+relancer suppose de garder les données brutes.
+
+**Décision**
+
+1. Seules les erreurs **dues aux données d'une zone** sont des erreurs de zone : SQLSTATE
+   `XX000` (erreurs GEOS de PostGIS : `TopologyException`, géométrie invalide — vérifié sur
+   PostGIS 3.4) et classe `22` (`data_exception`). Elles vont dans `job_run_zone_errors` et
+   le run finit `partial`.
+2. Toute autre erreur (timeout `57014`, disque/mémoire `53xxx`, deadlock `40P01`, connexion
+   perdue…) fait échouer le run (`failed`) : rollback, schéma **conservé**, retry au prochain
+   timer.
+3. Un run `partial` est **final** côté scheduler : ses lignes sont gardées et le schéma est
+   supprimé, comme après un `success`.
+
+**Pourquoi**
+
+- Une erreur GEOS sur une zone est déterministe : même donnée, même requête, même échec.
+  Relancer chaque nuit ne corrigerait rien et garderait indéfiniment des Go de données brutes.
+- Le point 1 garantit qu'un incident d'infrastructure ne peut pas finir en `partial` : les
+  données brutes ne sont jamais supprimées après une erreur transitoire.
+
+**Limites assumées**
+
+- Les zones en échec d'un `partial` restent sans ligne jusqu'au réimport suivant (nouveau
+  `STYLE_VERSION`, ou bucket suivant). Elles sont listées dans `job_run_zone_errors`.
+- `XX000` est le code générique `internal_error` de PostgreSQL : une erreur interne non
+  géométrique serait aussi comptée comme erreur de zone. Elles sont rares, et une proportion
+  anormale de zones en échec reste visible (statut `partial`, code de sortie != 0).
+
+**Remise en cause**
+
+Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
+réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
+avec un nombre de retries borné.

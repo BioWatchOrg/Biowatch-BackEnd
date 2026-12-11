@@ -309,6 +309,51 @@ def get_failed_zones(idempotency_key: str, engine: Engine | None = None) -> list
         )
 
 
+@dataclass(frozen=True)
+class RunRecord:
+    """Read-only view of a `job_runs` row, detached from any session."""
+
+    run_id: uuid.UUID
+    job_name: str
+    scope: str
+    bucket_id: str | None
+    status: str
+    idempotency_key: str
+    output_ref: str | None
+
+
+def get_runs(
+    job_name: str,
+    statuses: Sequence[str] = ("success",),
+    engine: Engine | None = None,
+) -> list[RunRecord]:
+    """
+    Return every run of `job_name` whose status is in `statuses`, oldest first.
+
+    Read-only, like `get_run_status`: lets a downstream job find the outputs it
+    has to consume (e.g. the OSM compute job reads the successful imports and
+    their `output_ref`) without a message queue.
+    """
+    with session_scope(engine) as session:
+        runs = session.scalars(
+            select(JobRun)
+            .where(JobRun.job_name == job_name, JobRun.status.in_(statuses))
+            .order_by(JobRun.started_at, JobRun.run_id)
+        ).all()
+        return [
+            RunRecord(
+                run_id=run.run_id,
+                job_name=run.job_name,
+                scope=run.scope,
+                bucket_id=run.bucket_id,
+                status=run.status,
+                idempotency_key=run.idempotency_key,
+                output_ref=run.output_ref,
+            )
+            for run in runs
+        ]
+
+
 def get_run_status(idempotency_key: str, engine: Engine | None = None) -> str | None:
     """
     Return the status of the run for this idempotency_key, or None if no run exists.

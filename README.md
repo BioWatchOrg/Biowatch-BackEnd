@@ -168,8 +168,10 @@ Ordre de grandeur (IDF, résolution 8) : moins d'une minute et ~300 Mo de RAM po
 types (~590 Mo téléchargés puis supprimés). Une archive inchangée est sautée après un simple
 `HEAD`. Planifié le 12 de chaque mois (`update_protected_areas_monthly`).
 
-Pour lire l'état d'un type, prendre sa `source_version` **la plus récente** (elle porte les
-lignes ouvertes et les lignes fermées), puis filtrer sur `valid_from` / `valid_to`.
+Pour lire l'état d'un type sur une AOI, prendre la `source_version` **la plus récente parmi les
+zones de cette AOI** (elle porte les lignes ouvertes et les lignes fermées), puis filtrer sur
+`valid_from` / `valid_to`. La table n'a pas de colonne AOI : deux AOI pas à jour en même temps
+n'ont pas la même « plus récente ».
 
 Si une nouvelle édition ferait disparaître plus de 20 % des zones d'un type, le run échoue
 sans rien écrire (archive tronquée ?). Si la baisse est réelle : `--max_closed_share 1`.

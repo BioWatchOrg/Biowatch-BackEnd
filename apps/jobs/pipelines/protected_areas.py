@@ -29,8 +29,8 @@ from clients import (
     DatabaseConfigError,
     JobAlreadySucceeded,
     ProtectedAreasByZone,
+    ZonesHex,
     job_run,
-    previous_protected_area_rows,
     record_zone_error,
     upsert,
 )
@@ -50,7 +50,8 @@ from protected_areas import (
     site_valid_from,
     to_area_rows,
 )
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,46 @@ def _date_sites(
         if valid_from is not None:
             dated.append(DatedSite(site_id=site.site_id, geom=site.geom, valid_from=valid_from))
     return dated, len(sites) - len(dated)
+
+
+def _previous_protected_area_rows(
+    session: Session,
+    area_type: ProtectedAreaType,
+    aoi_label: AoiLabel,
+    resolution: int,
+    current_source_version: str,
+) -> tuple[str | None, list[ProtectedAreasByZone]]:
+    """Dernière édition écrite avant `current_source_version` pour ce type et cette AOI.
+
+    Renvoie `(source_version, lignes)` de l'édition la plus récente parmi les autres
+    `source_version` du type, ou `(None, [])` au premier import. « Récente » se lit sur
+    la date de l'archive portée par la `source_version`, pas sur `computed_at` : un
+    recalcul tardif d'une ancienne édition ne la fait pas passer pour la précédente.
+    La table n'a pas de colonne AOI : on joint `zones_hex` pour borner à l'AOI et à la
+    résolution, d'où une lecture « par (type, AOI) ».
+    """
+    in_scope = (
+        (ProtectedAreasByZone.protected_area_type == area_type)
+        & (ProtectedAreasByZone.source_version != current_source_version)
+        & (ZonesHex.aoi_id == aoi_label)
+        & (ZonesHex.resolution == resolution)
+    )
+    versions = session.scalars(
+        select(ProtectedAreasByZone.source_version)
+        .join(ZonesHex, ZonesHex.zone_id == ProtectedAreasByZone.zone_id)
+        .where(in_scope)
+        .distinct()
+    ).all()
+    if not versions:
+        return None, []
+    previous_version = max(versions, key=lambda v: (edition_of(v) or datetime.date.min, v))
+    rows = session.scalars(
+        select(ProtectedAreasByZone)
+        .join(ZonesHex, ZonesHex.zone_id == ProtectedAreasByZone.zone_id)
+        .where(in_scope, ProtectedAreasByZone.source_version == previous_version)
+        .order_by(ProtectedAreasByZone.zone_id, ProtectedAreasByZone.valid_from)
+    ).all()
+    return previous_version, list(rows)
 
 
 def _update_one(
@@ -130,7 +171,7 @@ def _update_one(
             for zone_id, message in errors.items():
                 record_zone_error(run.run_id, zone_id, message, engine)
 
-            previous_version, previous = previous_protected_area_rows(
+            previous_version, previous = _previous_protected_area_rows(
                 session, area_type, aoi_label, resolution, source_version
             )
             # Même archive que l'édition précédente (seul le calcul a changé) :

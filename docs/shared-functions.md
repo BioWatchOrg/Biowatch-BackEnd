@@ -100,6 +100,10 @@ packages (voir CLAUDE.md, "Documentation").
 - `get_run_status(idempotency_key, engine=None) -> str | None` — statut du run pour une clé
   (`None` si aucun run), **sans** créer de ligne `job_runs`. Pour un scheduler qui choisit quoi
   lancer.
+- `get_runs(job_name, statuses=("success",), engine=None) -> list[RunRecord]` — runs d'un
+  job dont le statut est dans `statuses` (plus ancien d'abord), en lecture seule. Pour un job aval qui consomme les sorties d'un
+  autre via `output_ref` sans file de messages (ex. le calcul OSM lit les imports réussis).
+  `RunRecord` : vue figée d'une ligne `job_runs`, détachée de toute session.
 - `schema_exists(name)` / `create_schema(name)` / `drop_schema(name)` (`clients.db.schemas`) —
   gestion des schémas PostgreSQL temporaires (ex. `osm_tmp_*`). Nom validé (minuscules,
   `[a-z0-9_]`, ni `public` ni `pg_*`) avant toute DDL, sinon `InvalidSchemaName`.
@@ -122,9 +126,6 @@ packages (voir CLAUDE.md, "Documentation").
   PostgreSQL. Les colonnes à `onupdate` ORM (ex. `updated_at`) absentes des lignes sont
   rafraîchies au conflit.
 - `JobAlreadySucceeded`, `RunContext` (dataclass), `Base` (déclarative base ORM).
-- `previous_protected_area_rows(session, area_type, aoi_label, resolution,
-  current_source_version) -> (source_version | None, rows)` — dernière édition écrite avant
-  la courante pour un type et une AOI (base des fermetures, ADR-009).
 - Modèles ORM (`clients.db.models`, source de vérité du schéma) : `ZonesHex`,
   `SatelliteFeaturesByZone`, `OsmFeaturesByZone`, `ProtectedAreasByZone`,
   `SpeciesFeaturesByZone`, `StressScoreByZone`, `JobRun`, `JobRunZoneError`, et dans le schéma
@@ -174,6 +175,14 @@ packages (voir CLAUDE.md, "Documentation").
   slim/drop dans `schema` (qui doit exister) avec le style `clients/osm/style.lua` (bâti,
   routes, landuse urbain, EPSG:4326). Mot de passe passé par `PGPASSWORD`, jamais en argument.
   Processus tué et `Osm2pgsqlError` au-delà de `timeout_s` (3 h par défaut).
+- `measure_zones(session, schema, zone_ids) -> list[ZoneMeasures]` — mesures brutes par zone
+  H3 depuis un schéma `osm_tmp_*`, calculées **en SQL PostGIS** en EPSG:2154 : surface bâtie
+  et landuse urbain (fusionnés par `ST_Union` par cellule : jamais de double compte), longueurs
+  de routes majeures / toutes (m), surface de la cellule (m²). Hexagones reprojetés une fois
+  par requête, objets candidats trouvés via les index GIST d'osm2pgsql. Une zone sans objet a
+  des zéros. Tourne dans la session de l'appelant (l'entourer d'un savepoint).
+- `grid_zone_ids(session, zone_ids) -> list[str]` — sous-ensemble de `zone_ids` présent dans
+  `zones_hex`.
 - Exceptions : `GeofabrikError`, `Osm2pgsqlError`.
 
 ### `clients.inpn` (archives INPN : Natura 2000, espaces protégés, ZNIEFF — ADR-009)
@@ -385,7 +394,9 @@ fonction de `packages/*` ou d'un pipeline de `apps/jobs/pipelines/`). Ajouter un
 une entrée dans `definitions.py`.
 
 Pipelines existants : `jobs.pipelines.osm_import` (`osm_import_snapshot`,
-`osm_import_scheduled`) — voir `infra/systemd/README.md` pour la planification.
+`osm_import_scheduled`), `jobs.pipelines.osm_features` (`osm_compute_features_pending`,
+`compute_osm_features` : `osm_features_by_zone` + suppression du schéma `osm_tmp_*`) — voir
+`infra/vps/README.md` pour la planification.
 
 Les pipelines qui orchestrent plusieurs packages (API externe → copie brute → table) vivent
 dans `apps/jobs/pipelines/` : ex. `update_protected_areas(aoi_label, area_types=None,
