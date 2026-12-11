@@ -52,6 +52,7 @@ from typing import Any, Literal
 
 from clients import (
     DatabaseConfigError,
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     OsmFeaturesByZone,
     RunRecord,
@@ -383,6 +384,9 @@ class ComputeReport:
     computed: list[str] = field(default_factory=list)
     partial: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    # Another run holds this import's key (`JobAlreadyRunning`, #102): neither failed nor
+    # done. Its schema is kept (the other run needs it); a later run finds it computed.
+    running: list[str] = field(default_factory=list)
     # Never computed and schema gone: needs a re-import (human action).
     missing_schema: list[str] = field(default_factory=list)
     # Computed by an older COMPUTE_VERSION only, schema dropped since: expected
@@ -450,6 +454,15 @@ def osm_compute_features_pending(
             status = compute_osm_features(imp, engine)
         except DatabaseConfigError:
             raise
+        except JobAlreadyRunning:
+            # Not a failure of the import: someone else is computing it right now. Keep
+            # going with the other imports, the CLI exits 75 if nothing else is left.
+            report.running.append(imp.label)
+            logger.warning(
+                "OSM features already being computed by another run, skipping",
+                extra={"event": "osm_features.import_running", "context": log_ctx},
+            )
+            continue
         except Exception as e:
             logger.error(
                 "OSM features computation failed, will be retried",
@@ -470,6 +483,7 @@ def osm_compute_features_pending(
                 "computed": report.computed,
                 "partial": report.partial,
                 "failed": report.failed,
+                "running": report.running,
                 "missing_schema": report.missing_schema,
                 "cleaned": report.cleaned,
                 "outdated": len(report.outdated),

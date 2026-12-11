@@ -752,6 +752,52 @@ def test_backfill_sentinel_failure_plus_running_exits_1_and_hint_excludes_runnin
     assert "--months 2019-07,2020-01" not in message
 
 
+def test_osm_compute_features_only_running_imports_exits_75(monkeypatch):
+    """Seuls des imports en cours ailleurs : pas un échec, même code que les autres jobs (75)."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(running=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+
+
+def test_osm_compute_features_failure_plus_running_exits_1(monkeypatch):
+    """Un vrai échec reste un échec (1), l'import en cours est listé à part."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(failed=["idf/2017"], running=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == 1
+    assert "en cours ailleurs : idf/2016" in str(exc.value)
+
+
+def test_osm_compute_features_nothing_to_report_exits_zero(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(computed=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    args._run(args)  # ne lève pas
+
+
 def test_already_running_exits_75_and_logs_a_warning(monkeypatch, project_root, capsys):
     """Un autre run tient la clé : sortie 75 (EX_TEMPFAIL) + WARNING, jamais un traceback."""
 

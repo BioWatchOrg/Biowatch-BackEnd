@@ -371,8 +371,20 @@ def _run_osm_compute_features(args: Namespace) -> None:
         raise SystemExit(
             f"osm_compute_features : en échec (retentés au prochain run) : "
             f"{', '.join(report.failed) or 'aucun'} ; "
-            f"partiels (voir job_run_zone_errors) : {', '.join(report.partial) or 'aucun'}"
+            f"partiels (voir job_run_zone_errors) : {', '.join(report.partial) or 'aucun'} ; "
+            f"en cours ailleurs : {', '.join(report.running) or 'aucun'}"
         )
+    if report.running:
+        # Rien en échec : seulement des imports qu'un autre run calcule déjà. Même code que
+        # les autres jobs (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "osm_compute_features : imports running elsewhere, nothing failed",
+            extra={
+                "event": "osm_compute_features.running_elsewhere",
+                "context": {"running": report.running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
 
 
 register(

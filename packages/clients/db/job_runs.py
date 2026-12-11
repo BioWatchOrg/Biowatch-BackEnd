@@ -96,6 +96,11 @@ def _run_lock(engine: Engine | None, idempotency_key: str) -> Iterator[None]:
 
     Suppose une connexion directe à PostgreSQL : un pooler en mode transaction (PgBouncer)
     ne garde pas un verrou de session d'une requête à l'autre, le verrou n'y tiendrait pas.
+
+    La connexion du verrou reste inactive pendant tout le run : elle n'a les keepalives TCP
+    que si l'engine vient de `get_engine()`. Un appelant qui passe son propre `engine` doit
+    le créer avec `connect_args=KEEPALIVE_CONNECT_ARGS` (`clients.db.session`), sinon le
+    verrou n'a aucune protection contre une coupure silencieuse (NAT, pare-feu).
     """
     eng = engine or get_engine()
     if eng.dialect.name != "postgresql":

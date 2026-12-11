@@ -787,8 +787,13 @@ no-op.
   transaction) se bloqueraient sur leur propre verrou.
 - Heartbeat / bail (`heartbeat_at` + thread) écarté : migration, thread et seuils à régler pour
   un besoin que le verrou couvre sans rien persister.
-- Le défaut est commun à tous les jobs, donc corrigé dans `job_run` : les 6 appelants sont
-  couverts, pas les 3 cités par le ticket.
+- Le défaut est commun à tous les jobs, donc corrigé dans `job_run` : tous les sites d'appel
+  sont couverts (6 au moment de l'ADR : grille H3, GBIF, extraction Sentinel, import OSM,
+  calcul des features OSM, IUCN, plus les orchestrateurs backfill et `osm_import_scheduled`),
+  pas les 3 cités par le ticket. **Tout nouveau site d'appel de `job_run` doit laisser
+  `JobAlreadyRunning` remonter jusqu'au CLI**, ou la traiter explicitement (comme un
+  orchestrateur qui boucle sur plusieurs runs) : un `except Exception` autour d'un `job_run` la
+  compterait comme un échec.
 
 **Choix associés**
 
