@@ -27,6 +27,7 @@ dependencies = [
 
 [project.scripts]
 biowatch-jobs = "jobs.cli:main"
+biowatch-api = "api.main:main"
 
 [dependency-groups]
 dev = [
