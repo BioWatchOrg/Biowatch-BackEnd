@@ -875,3 +875,58 @@ relancer suppose de garder les données brutes.
 Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
 réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
 avec un nombre de retries borné.
+
+## ADR-011 — Sous-indices : normalisation par lot, valeurs manquantes, référence N−1 (#41)
+
+**Statut** : actif
+
+**Contexte**
+
+La tâche Notion « 1. Calcul des sous-indices » fixe les indicateurs, les poids et la
+normalisation min-max, mais pas la gestion des valeurs manquantes (case de la DoR non
+cochée), la population du min/max, ni la période de référence de la perte de NDVI et de la
+dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fonctions de
+`packages/scoring`.
+
+**Décision**
+
+1. **Min/max calculés sur le lot** de zones scorées ensemble (une AOI × un bucket), passé en
+   argument. Si toutes les zones ont la même valeur (`max == min`), chacune vaut 0. Les bornes
+   utilisées sont renvoyées avec les scores (`SubIndicesBatch.bounds`).
+2. **Valeur manquante ≠ 0.** Un indicateur `None` (ou NaN) est retiré et les poids restants
+   sont renormalisés. Si tous les indicateurs d'un sous-indice manquent, le sous-indice vaut
+   `None`. Les lignes satellites `is_valid_data = false` sont traitées comme manquantes (pas
+   de seuil `cloud_score` supplémentaire : `is_valid_data` en est déjà le garde-fou).
+3. **Référence temporelle = même période un an plus tôt** (`core.previous_year_bucket_id`),
+   pour neutraliser le cycle saisonnier du NDVI. Pour la perte de NDVI, NDVI actuel et de
+   référence partagent les mêmes bornes, sinon leur différence n'a pas de sens. Dynamique :
+   `w1 = w2 = 0.5`.
+4. **Tous les sous-indices dans [0, 1]**, biodiversité comprise (Notion disait 0-100), pour
+   que les pondérations du score global restent homogènes.
+5. **Biodiversité et protection restent séparées** : `score_biodiversity` ne mélange pas la
+   protection. La combinaison `0.7 × espèces + 0.3 × protection` relève du score global
+   (tâche 2), qui doit accepter `score_protection = None` (renormalisation, point 2).
+6. Le score brut espèces `1·NT + 2·VU + 3·EN + 4·CR` est recalculé depuis les comptes, dans
+   `scoring` : la formule vit à un seul endroit. Un compte manquant rend le score brut `None`.
+
+**Pourquoi**
+
+- Le lot est la seule population connue au moment du calcul, sans référentiel figé à
+  maintenir ; les bornes renvoyées rendent chaque score explicable et reproductible.
+- Remplacer un manque par 0 ferait passer une zone sans données pour une zone sans pression.
+
+**Limites assumées**
+
+- Un score est relatif au lot : comparer deux AOI ou deux buckets compare des rangs, pas des
+  valeurs absolues. La contextualisation par type de territoire (`CLAUDE.md`) n'est pas
+  traitée ici.
+- Une valeur extrême du lot écrase les autres zones vers 0 (sensibilité du min-max aux
+  extrêmes).
+- `species_features_by_zone.vulnerability_weighted_score` (#39) fait doublon avec le point 6 :
+  à aligner avec #39.
+
+**Remise en cause**
+
+Si les scores doivent être comparables entre AOI ou dans le temps (bornes fixes ou
+percentiles de référence), ou si la validation des méthodes (tâche 4) montre que les
+extrêmes faussent le classement (passer à une normalisation par percentiles).

@@ -37,6 +37,9 @@ packages (voir CLAUDE.md, "Documentation").
 - `related_bucket_ids(bucket) -> list[BucketId]` — tous les buckets (année, bimestre, mois)
   qui couvrent la même période que `bucket`. Utile pour retrouver des features à une
   granularité différente.
+- `previous_year_bucket_id(bucket) -> BucketId` — même période un an plus tôt, même format
+  (`"2025-05"` → `"2024-05"`, `"2025-b03"` → `"2024-b03"`). Référence saisonnière du
+  scoring (perte de NDVI, dynamique).
 - `BucketFormat` (enum : `MONTHLY`, `BIMONTHLY`, `YEARLY`).
 - Exceptions : `UnsupportedBucketFormat`, `UnsupportedDateType`, `InvalidDateString`.
 

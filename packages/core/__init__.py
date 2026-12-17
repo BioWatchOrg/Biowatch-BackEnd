@@ -26,6 +26,7 @@ from .time_bucket import (
     biowatch_now,
     get_bucket_range,
     format_bucket_id,
+    previous_year_bucket_id,
     related_bucket_ids,
 )
 
@@ -61,4 +62,5 @@ __all__ = [
     "format_bucket_id",
     "related_bucket_ids",
     "get_bucket_range",
+    "previous_year_bucket_id",
 ]
