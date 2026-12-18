@@ -145,7 +145,9 @@ d'insertion en base). Le flag `--debug` se place avant le nom du job :
 `update_iucn_taxonomy` (il lit leurs tables de staging, sans appel réseau). Un run par année :
 relancer la même commande ne refait que les années en échec. Les comptes par statut IUCN vont
 dans `species_features_by_zone` ; le taux de rapprochement GBIF ↔ IUCN (`match_rate`) est dans
-le log `species_features.done` et dans `job_runs.output_ref`. Détails : ADR-012.
+le log `species_features.done` et dans `job_runs.output_ref`. Pour lire la table : une seule
+`source_version` par (AOI, année), celle au `computed_at` le plus récent, jamais la plus
+récente par zone. Détails : ADR-013.
 
 ### Extraction Sentinel-2
 Indices NDVI / NDWI / NDBI / SWIR mensuels par cellule H3, calculés localement depuis les

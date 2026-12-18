@@ -185,8 +185,9 @@ register(
         ),
         run=_run_compute_species_features,
         configure=_configure_compute_species_features,
-        # Lancé à la main après update_gbif_occurrences et update_iucn_taxonomy :
-        # le ticket #39 ne fixe pas de fréquence (à planifier avec ces deux jobs).
+        # Lancé à la main après update_gbif_occurrences_annual (1er-7 décembre) et
+        # après update_iucn_taxonomy (15-21 janvier) : chacun change la source_version.
+        # Le ticket #39 ne fixe pas de fréquence, le timer reste à décider.
         schedule=None,
     )
 )

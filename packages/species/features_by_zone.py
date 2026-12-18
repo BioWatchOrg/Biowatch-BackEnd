@@ -17,13 +17,19 @@ last ingestion of the AOI, read from the staging rows), the Red List version
 and `COMPUTE_VERSION`. A new GBIF fetch or a new Red List therefore recomputes
 every year under a new `source_version`; the previous rows are kept.
 
+Reading rule (ADR-013): a reader picks ONE `source_version` per (AOI, year),
+the one with the latest `computed_at` among the rows of the AOI's zones (join
+on `zones_hex`), then reads every row of that version and no other. Never the
+latest version per zone: a zone with no species left in the new fetch has no
+row in the new version but keeps its old one, which would mix two fetches.
+
 A row exists only for a zone with at least one species identified that year.
 No row means "not observed", which is not "no species": never write zeros for
 the other zones of the grid.
 
 `vulnerability_weighted_score` is left NULL on purpose: the weighting of the
 threat categories is a scoring choice and lives in `packages/scoring` only
-(ADR-012). This job only provides the counts.
+(ADR-013). This job only provides the counts.
 
 No `job_run_zone_errors` here: a year is aggregated in memory and written in
 one transaction, so there is no step that can fail for one zone and not for
