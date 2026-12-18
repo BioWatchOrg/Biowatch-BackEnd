@@ -28,12 +28,18 @@ def vegetation(
 
     Sans NDVI de référence, la perte est inconnue et le score vaut l'état seul
     (poids renormalisés) ; sans NDVI actuel, le score est `None`.
+
+    Lot constant (même NDVI partout, `max == min`) : l'état est **inconnu** (`None`), pas
+    0 ni 1. L'état est inversé (`1 − ndvi_norm`) : avec la règle générale « lot constant :
+    0 », une forêt saine homogène sortirait en dégradation maximale. Le score vaut alors la
+    perte seule (0, puisque rien n'a bougé) si la référence existe, `None` sinon.
     """
     empty = SatelliteFeatures()
     now = {zone: current[zone].usable_ndvi for zone in current}
     before = {zone: reference.get(zone, empty).usable_ndvi for zone in current}
     bounds = compute_bounds([*now.values(), *before.values()])
 
+    constant = bounds is not None and bounds.max == bounds.min
     scores: dict[H3Cell, float | None] = {}
     for zone in current:
         now_norm = normalize(now[zone], bounds)
@@ -42,7 +48,8 @@ def vegetation(
             scores[zone] = None
             continue
         loss = max(0.0, before_norm - now_norm) if before_norm is not None else None
+        state = None if constant else 1.0 - now_norm
         scores[zone] = weighted_mean(
-            [(VEGETATION_STATE_WEIGHT, 1.0 - now_norm), (VEGETATION_LOSS_WEIGHT, loss)]
+            [(VEGETATION_STATE_WEIGHT, state), (VEGETATION_LOSS_WEIGHT, loss)]
         )
     return SubIndexResult(scores=scores, bounds={"ndvi": bounds})

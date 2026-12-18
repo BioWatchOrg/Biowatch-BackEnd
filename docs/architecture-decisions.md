@@ -891,8 +891,10 @@ dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fo
 **Décision**
 
 1. **Min/max calculés sur le lot** de zones scorées ensemble (une AOI × un bucket), passé en
-   argument. Si toutes les zones ont la même valeur (`max == min`), chacune vaut 0. Les bornes
-   utilisées sont renvoyées avec les scores (`SubIndicesBatch.bounds`).
+   argument. Si toutes les zones ont la même valeur (`max == min`), chacune vaut 0. Exception :
+   l'état de végétation, inversé (`1 − ndvi_norm`), vaut `None` sur un lot constant, sinon une
+   forêt saine homogène sortirait en dégradation maximale. Les bornes utilisées sont renvoyées
+   avec les scores (`SubIndicesBatch.bounds`).
 2. **Valeur manquante ≠ 0.** Un indicateur `None` (ou NaN) est retiré et les poids restants
    sont renormalisés. Si tous les indicateurs d'un sous-indice manquent, le sous-indice vaut
    `None`. Les lignes satellites `is_valid_data = false` sont traitées comme manquantes (pas
@@ -900,7 +902,11 @@ dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fo
 3. **Référence temporelle = même période un an plus tôt** (`core.previous_year_bucket_id`),
    pour neutraliser le cycle saisonnier du NDVI. Pour la perte de NDVI, NDVI actuel et de
    référence partagent les mêmes bornes, sinon leur différence n'a pas de sens. Dynamique :
-   `w1 = w2 = 0.5`.
+   `w1 = w2 = 0.5`, avec deux garde-fous sur le min-max des variations :
+   - une variation inférieure à `MIN_DELTA = 0.05` (NDVI ou NDBI) est du bruit et compte 0,
+     sinon une baisse de 0,01 dans un lot stable prendrait le rang maximum ;
+   - si moins de `MIN_BATCH_SIZE = 10` zones ont une variation calculable, la variation vaut
+     `None` pour tout le lot : une zone seule vaudrait toujours 0, même après une forte chute.
 4. **Tous les sous-indices dans [0, 1]**, biodiversité comprise (Notion disait 0-100), pour
    que les pondérations du score global restent homogènes.
 5. **Biodiversité et protection restent séparées** : `score_biodiversity` ne mélange pas la
@@ -922,6 +928,10 @@ dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fo
   traitée ici.
 - Une valeur extrême du lot écrase les autres zones vers 0 (sensibilité du min-max aux
   extrêmes).
+- Dynamique : si toutes les zones du lot se dégradent de la même façon, le lot est constant et
+  chacune vaut 0. Le score classe les zones entre elles, il ne mesure pas une dégradation
+  absolue. `MIN_DELTA` et `MIN_BATCH_SIZE` sont des valeurs initiales, à recaler avec la
+  validation des méthodes (tâche 4).
 - `species_features_by_zone.vulnerability_weighted_score` (#39) fait doublon avec le point 6 :
   à aligner avec #39.
 

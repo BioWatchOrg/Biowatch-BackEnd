@@ -5,7 +5,7 @@ Le job de scoring (apps/jobs) lit les features via `clients`, appelle ces foncti
 """
 
 from scoring.biodiversity import SPECIES_STATUS_WEIGHTS, biodiversity, species_vulnerability
-from scoring.dynamic import DYNAMIC_WEIGHTS, dynamic
+from scoring.dynamic import DYNAMIC_WEIGHTS, MIN_BATCH_SIZE, MIN_DELTA, dynamic
 from scoring.features import OsmFeatures, SatelliteFeatures, SpeciesFeatures
 from scoring.human_pressure import HUMAN_PRESSURE_WEIGHTS, human_pressure
 from scoring.normalization import Bounds, compute_bounds, normalize, normalize_all
@@ -23,6 +23,8 @@ __all__ = [
     "Bounds",
     "DYNAMIC_WEIGHTS",
     "HUMAN_PRESSURE_WEIGHTS",
+    "MIN_BATCH_SIZE",
+    "MIN_DELTA",
     "OsmFeatures",
     "SPECIES_STATUS_WEIGHTS",
     "SUB_INDICES_VERSION",

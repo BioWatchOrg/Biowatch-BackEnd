@@ -25,7 +25,7 @@ batch.bounds["vegetation.ndvi"]               # bornes min/max utilisées (traç
 ## Normalisation
 
 `norm(x) = (x − min) / (max − min)`, min/max sur les zones du lot, ramené dans [0, 1].
-Lot constant (`max == min`) : 0.
+Lot constant (`max == min`) : 0, sauf l'état de végétation (inversé) qui vaut alors `None`.
 
 ## Formules
 
@@ -34,7 +34,7 @@ Lot constant (`max == min`) : 0.
 | Pression humaine | `0.30 bâti + 0.20 routes majeures + 0.10 toutes routes + 0.20 urbain + 0.20 NDBI` |
 | Végétation | `0.4 (1 − ndvi) + 0.6 perte`, `perte = max(0, ndvi_ref − ndvi)` (bornes communes aux deux périodes) |
 | Biodiversité | `norm(1·NT + 2·VU + 3·EN + 4·CR)` |
-| Dynamique | `0.5 norm(max(0, ndvi_ref − ndvi)) + 0.5 norm(max(0, ndbi − ndbi_ref))` |
+| Dynamique | `0.5 norm(baisse_ndvi) + 0.5 norm(hausse_ndbi)`, variation < `MIN_DELTA` (0,05) comptée 0 |
 | Protection | `None` jusqu'à la V1 (passé tel quel via `protection=`) |
 
 `*_ref` = même période un an plus tôt.
@@ -44,7 +44,10 @@ Lot constant (`max == min`) : 0.
 - Un indicateur absent (`None`, NaN, ou ligne satellite `is_valid_data = false`) est retiré,
   les poids restants sont renormalisés.
 - Aucun indicateur exploitable : le sous-indice vaut `None`, jamais 0.
-- Végétation sans référence : état seul. Dynamique sans référence : `None`.
+- Végétation sans référence : état seul. Lot de NDVI constant : perte seule si la référence
+  existe, `None` sinon.
+- Dynamique sans référence : `None`. Moins de `MIN_BATCH_SIZE` (10) zones avec une variation
+  calculable : `None` pour tout le lot.
 - Biodiversité : un compte manquant rend la zone `None` ; une zone observée sans espèce
   menacée a des comptes à 0 et obtient 0.
 

@@ -3,6 +3,7 @@
 import pytest
 
 from scoring import (
+    MIN_BATCH_SIZE,
     Bounds,
     OsmFeatures,
     SatelliteFeatures,
@@ -106,6 +107,18 @@ def test_vegetation_without_reference_uses_state_only():
     assert result.scores["b"] == 0.0
 
 
+def test_vegetation_constant_batch_is_not_max_degradation():
+    healthy = SatelliteFeatures(ndvi=0.85)
+    # Alone, or in a homogeneous batch, without reference: state is unknown.
+    assert vegetation({"a": healthy}, {}).scores == {"a": None}
+    assert vegetation({"a": healthy, "b": healthy}, {}).scores == {"a": None, "b": None}
+
+
+def test_vegetation_constant_batch_with_reference_scores_no_loss():
+    healthy = SatelliteFeatures(ndvi=0.85)
+    assert vegetation({"a": healthy}, {"a": healthy}).scores == {"a": 0.0}
+
+
 def test_vegetation_without_current_ndvi_is_none():
     current = {"a": SatelliteFeatures(ndvi=None), "b": SatelliteFeatures(ndvi=0.5)}
     reference = {"a": SatelliteFeatures(ndvi=0.7)}
@@ -152,31 +165,69 @@ def test_biodiversity_normalizes_raw_score():
 # --- dynamic --------------------------------------------------------------------
 
 
+def _stable_zones(count):
+    """`count` zones whose NDVI / NDBI did not move, to reach MIN_BATCH_SIZE."""
+    sat = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)
+    zones = {f"stable{i}": sat for i in range(count)}
+    return zones, dict(zones)
+
+
 def test_dynamic_scores_ndvi_decline_and_ndbi_increase():
-    current = {
-        "stable": SatelliteFeatures(ndvi=0.7, ndbi=-0.3),
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current |= {
         "greener": SatelliteFeatures(ndvi=0.8, ndbi=-0.4),
         "built": SatelliteFeatures(ndvi=0.3, ndbi=0.1),
     }
-    reference = {
-        "stable": SatelliteFeatures(ndvi=0.7, ndbi=-0.3),
+    reference |= {
         "greener": SatelliteFeatures(ndvi=0.6, ndbi=-0.3),
         "built": SatelliteFeatures(ndvi=0.7, ndbi=-0.3),
     }
     result = dynamic(current, reference)
-    assert result.scores["stable"] == 0.0
+    assert result.scores["stable0"] == 0.0
     # An improvement is not a degradation.
     assert result.scores["greener"] == 0.0
     assert result.scores["built"] == 1.0
     assert result.bounds["ndvi_decline"] == Bounds(min=0.0, max=pytest.approx(0.4))
 
 
+def test_dynamic_ignores_variations_below_min_delta():
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current |= {
+        "noise": SatelliteFeatures(ndvi=0.69, ndbi=-0.29),
+        "drop": SatelliteFeatures(ndvi=0.1, ndbi=0.3),
+    }
+    reference |= {
+        "noise": SatelliteFeatures(ndvi=0.7, ndbi=-0.3),
+        "drop": SatelliteFeatures(ndvi=0.8, ndbi=-0.2),
+    }
+    result = dynamic(current, reference)
+    # A 0.01 move is sensor noise: it must not get the top rank.
+    assert result.scores["noise"] == 0.0
+    assert result.scores["drop"] == 1.0
+
+
+def test_dynamic_only_noise_in_batch_scores_zero():
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current["noise"] = SatelliteFeatures(ndvi=0.69, ndbi=-0.29)
+    reference["noise"] = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)
+    assert dynamic(current, reference).scores["noise"] == 0.0
+
+
+def test_dynamic_small_batch_is_none_even_after_a_strong_drop():
+    current = {"a": SatelliteFeatures(ndvi=0.1, ndbi=0.3)}
+    reference = {"a": SatelliteFeatures(ndvi=0.8, ndbi=-0.2)}
+    result = dynamic(current, reference)
+    assert result.scores["a"] is None
+    assert result.bounds == {"ndvi_decline": None, "ndbi_increase": None}
+
+
 def test_dynamic_uses_available_delta_only():
-    current = {"a": SatelliteFeatures(ndvi=0.3, ndbi=None), "b": SatelliteFeatures(ndvi=0.7)}
-    reference = {"a": SatelliteFeatures(ndvi=0.7, ndbi=0.0), "b": SatelliteFeatures(ndvi=0.7)}
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current["a"] = SatelliteFeatures(ndvi=0.3, ndbi=None)
+    reference["a"] = SatelliteFeatures(ndvi=0.7, ndbi=0.0)
     result = dynamic(current, reference)
     assert result.scores["a"] == 1.0
-    assert result.scores["b"] == 0.0
+    assert result.scores["stable0"] == 0.0
 
 
 def test_dynamic_without_reference_is_none():
@@ -207,7 +258,8 @@ def test_compute_sub_indices_returns_one_entry_per_zone_with_null_protection():
     assert (a.score_human_pressure, b.score_human_pressure) == (0.0, 1.0)
     assert (a.score_vegetation, b.score_vegetation) == (0.0, pytest.approx(1.0))
     assert (a.score_biodiversity, b.score_biodiversity) == (0.0, 1.0)
-    assert (a.score_dynamic, b.score_dynamic) == (0.0, 1.0)
+    # Two zones are below MIN_BATCH_SIZE: no relative dynamic ranking.
+    assert (a.score_dynamic, b.score_dynamic) == (None, None)
     assert a.score_protection is None and b.score_protection is None
     # Zones outside the batch never weigh on the normalization.
     assert batch.bounds["human_pressure.building_area_ratio"] == Bounds(min=0.0, max=1.0)
