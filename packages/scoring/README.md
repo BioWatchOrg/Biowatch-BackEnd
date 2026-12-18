@@ -3,7 +3,7 @@
 Calcul des sous-indices du score de stress écologique. Fonctions **pures** : elles reçoivent
 les features d'un lot de zones (une AOI × un bucket) et renvoient des scores dans [0, 1].
 Pas de DB ni de réseau : le job de scoring lit les features via `clients`, appelle
-`compute_sub_indices`, puis écrit `stress_score_by_zone`. Choix de méthode : ADR-011.
+`compute_sub_indices`, puis écrit `stress_score_by_zone`. Choix de méthode : ADR-012.
 
 ## Utilisation
 
