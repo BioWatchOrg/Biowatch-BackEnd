@@ -24,6 +24,7 @@ from jobs.registry import Job, get_jobs
 REQUIRED_ARGS = {
     "generate_h3_grid": ["--aoi", "paris", "--resolution", "8"],
     "update_gbif_occurrences": ["--aoi", "paris"],
+    "compute_species_features_by_zone": ["--aoi", "paris"],
     "extract_sentinel": ["--aoi", "paris", "--bucket_id", "2025-05"],
     "backfill_sentinel": ["--aoi", "paris", "--months", "2016-01"],
     "osm_import_snapshot": ["--aoi", "idf", "--bucket", "2016"],
@@ -574,6 +575,77 @@ def test_update_gbif_occurrences_dispatches_the_aoi(monkeypatch):
     args = build_parser().parse_args(["update_gbif_occurrences", "--aoi", "idf"])
     args._run(args)
     assert seen == {"aoi_label": "idf"}
+
+
+def _species_report(**lists):
+    from species import ComputeReport
+
+    return ComputeReport(**lists)
+
+
+def test_compute_species_features_dispatches_its_options(monkeypatch):
+    """Par défaut toutes les années et la dernière Red List ; `--period_year` en isole une."""
+    import jobs.definitions as definitions
+
+    calls = []
+    monkeypatch.setattr(
+        definitions,
+        "compute_species_features_by_zone",
+        lambda **kw: calls.append(kw) or _species_report(computed=[2020]),
+    )
+    parser = build_parser()
+    for argv in (
+        ["--aoi", "idf"],
+        ["--aoi", "idf", "--period_year", "2020", "--iucn_version", "2026-1"],
+    ):
+        args = parser.parse_args(["compute_species_features_by_zone", *argv])
+        args._run(args)
+    assert calls == [
+        {"aoi_label": "idf", "period_years": None, "iucn_version": None},
+        {"aoi_label": "idf", "period_years": [2020], "iucn_version": "2026-1"},
+    ]
+
+
+def test_compute_species_features_exits_1_when_a_year_failed(monkeypatch):
+    import jobs.definitions as definitions
+
+    monkeypatch.setattr(
+        definitions,
+        "compute_species_features_by_zone",
+        lambda **kw: _species_report(computed=[2019], failed=[2020, 2021], running=[2022]),
+    )
+    args = build_parser().parse_args(["compute_species_features_by_zone", "--aoi", "idf"])
+    with pytest.raises(SystemExit, match="2020, 2021 ; en cours ailleurs : 2022"):
+        args._run(args)
+
+
+def test_compute_species_features_exits_75_when_years_only_run_elsewhere(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.exit_codes import EXIT_ALREADY_RUNNING
+
+    monkeypatch.setattr(
+        definitions,
+        "compute_species_features_by_zone",
+        lambda **kw: _species_report(computed=[2019], running=[2020]),
+    )
+    args = build_parser().parse_args(["compute_species_features_by_zone", "--aoi", "idf"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert exc.value.code == EXIT_ALREADY_RUNNING
+
+
+def test_compute_species_features_exits_without_traceback_on_a_missing_input(monkeypatch):
+    """Staging GBIF ou IUCN vide : message lisible, pas une exception non gérée."""
+    import jobs.definitions as definitions
+    from species import SpeciesFeaturesError
+
+    def missing_input(**kw):
+        raise SpeciesFeaturesError("staging.iucn_taxa is empty: run update_iucn_taxonomy first")
+
+    monkeypatch.setattr(definitions, "compute_species_features_by_zone", missing_input)
+    args = build_parser().parse_args(["compute_species_features_by_zone", "--aoi", "idf"])
+    with pytest.raises(SystemExit, match="run update_iucn_taxonomy first"):
+        args._run(args)
 
 
 def test_extract_sentinel_explicit_bucket(monkeypatch):

@@ -125,6 +125,8 @@ TEST_DATABASE_URL=postgresql+psycopg://biowatch:<mot de passe de .env.dev>@127.0
     uv run biowatch-jobs <job> --help # Pour voir les arguments à mettre 
     uv run biowatch-jobs generate_h3_grid --aoi idf --resolution 5
     uv run biowatch-jobs update_gbif_occurrences --aoi idf
+    uv run biowatch-jobs compute_species_features_by_zone --aoi idf # toutes les années du staging
+    uv run biowatch-jobs compute_species_features_by_zone --aoi idf --period_year 2020
 ````
 
 **Note sur `update_gbif_occurrences`** : Nécessite un compte GBIF (https://www.gbif.org) : ajoute `GBIF_USERNAME`
@@ -138,6 +140,12 @@ Volumétrie observée pour `idf` : ~4.34M lignes stockées, ~32 min au total
 (~18 min de préparation côté GBIF, hors contrôle de ce job, puis ~14 min
 d'insertion en base). Le flag `--debug` se place avant le nom du job :
 `uv run biowatch-jobs --debug update_gbif_occurrences --aoi idf`.
+
+**Note sur `compute_species_features_by_zone`** : à lancer après `update_gbif_occurrences` et
+`update_iucn_taxonomy` (il lit leurs tables de staging, sans appel réseau). Un run par année :
+relancer la même commande ne refait que les années en échec. Les comptes par statut IUCN vont
+dans `species_features_by_zone` ; le taux de rapprochement GBIF ↔ IUCN (`match_rate`) est dans
+le log `species_features.done` et dans `job_runs.output_ref`. Détails : ADR-012.
 
 ### Extraction Sentinel-2
 Indices NDVI / NDWI / NDBI / SWIR mensuels par cellule H3, calculés localement depuis les

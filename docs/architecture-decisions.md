@@ -875,3 +875,69 @@ relancer suppose de garder les données brutes.
 Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
 réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
 avec un nombre de retries borné.
+
+---
+
+## ADR-012 — Features espèces : comptes seuls, `source_version` = fetch GBIF + Red List + calcul (#39)
+
+**Statut** : actif (le numéro 011 est pris par la PR #110, sous-indices)
+
+**Contexte**
+
+`compute_species_features_by_zone` (#39) joint `staging.species_occurrences_raw` (GBIF) et
+`staging.iucn_taxa` (Red List) pour remplir `species_features_by_zone`. Trois points n'étaient
+pas fixés par le ticket : qui calcule le score pondéré par statut de menace, ce que contient
+`source_version`, et comment joindre deux sources qui n'écrivent pas les noms pareil.
+
+**Décision**
+
+1. **Le job n'écrit que les comptes** (`species_total_count`, `species_cr/en/vu/nt_count`).
+   `vulnerability_weighted_score` reste `NULL` : la pondération des statuts vit dans
+   `packages/scoring` uniquement (`scoring.species_vulnerability`, ADR-011).
+2. **`source_version` = `gbif-<date du fetch>_iucn-<version Red List>_compute-v<N>`**, ex.
+   `gbif-2026-12-03_iucn-2026-1_compute-v1`. La date du fetch GBIF est le `max(ingested_at)`
+   des lignes de staging de l'AOI (UTC). La version de la Red List est la plus récente de
+   `staging.iucn_taxa`, sauf `--iucn_version`.
+3. **Jointure sur le binôme en minuscules** (`species.names.normalize_scientific_name`) :
+   `Bombus (Bombus) terrestris (Linnaeus, 1758)` et `Bombus terrestris` donnent
+   `bombus terrestris`. Une sous-espèce compte pour son espèce ; un nom au-dessus de l'espèce
+   (genre, famille, `Parus sp.`) n'est pas compté.
+4. **Un run par (AOI, année)**, une ligne seulement pour les zones ayant au moins une espèce
+   identifiée dans l'année. Pas de statut `partial` : l'année est agrégée en mémoire et écrite
+   dans une seule transaction, aucune étape ne peut échouer pour une zone seulement.
+
+**Pourquoi**
+
+- Point 1 : deux formules existaient déjà (Notion `5·CR + 4·EN + 3·VU + 2·NT + 1·LC`, scoring
+  `4·CR + 3·EN + 2·VU + 1·NT`). Stockée en base, la valeur aurait pu diverger de celle du
+  score sans que personne ne le voie. La pondération est un choix de méthode de score : elle
+  doit pouvoir changer sans relancer l'agrégation.
+- Point 2 : le staging GBIF est réécrit à chaque fetch annuel (fenêtre de 10 ans, ADR-006).
+  Sans le fetch dans la version, une année déjà en `success` serait sautée après un refetch
+  si la Red List n'a pas changé : données périmées, sans alerte. La date est lue sur les
+  données elles-mêmes plutôt que dans `job_runs` : pas de contrat à maintenir avec le job
+  GBIF, et un rechargement manuel du staging est vu aussi.
+- Point 3 : GBIF stocke `scientificName` avec l'auteur, l'IUCN sans. L'épithète est reconnue à
+  sa casse (toujours en minuscules, un nom d'auteur commence par une majuscule), ce qui évite
+  de compter `Parus Linnaeus, 1758` (un genre) comme une espèce.
+- Point 4 : pas de ligne signifie « non observé », ce qui n'est pas « zéro espèce ». Écrire
+  des zéros pour les autres zones de la grille les ferait passer pour pauvres en biodiversité.
+
+**Limites assumées**
+
+- La jointure par nom ignore la synonymie : une espèce nommée différemment par GBIF et par
+  l'IUCN n'est pas rapprochée. Le `match_rate` et un échantillon des espèces non rapprochées
+  sont journalisés à chaque run (`species_features.done`). Une espèce absente de la Red List
+  (non évaluée) compte dans le total, dans aucun statut.
+- Deux fetchs GBIF réussis le même jour UTC pour une même AOI donneraient la même version :
+  impossible en pratique (la clé du job GBIF contient l'année).
+- Les comptes dépendent de l'effort d'observation : une zone très prospectée a plus d'espèces.
+  À traiter dans le scoring (normalisation), pas ici.
+- Chaque fetch GBIF ou nouvelle Red List ajoute un jeu de lignes complet (les anciennes sont
+  gardées) : le consommateur choisit la `source_version` qu'il lit.
+
+**Remise en cause**
+
+Si le `match_rate` est trop bas pour que les comptes soient utiles, joindre sur la clé de
+taxon (`gbif_taxon_key` ↔ identifiant IUCN, via une table de correspondance) plutôt que sur
+le nom. Si personne ne lit `vulnerability_weighted_score`, supprimer la colonne.
