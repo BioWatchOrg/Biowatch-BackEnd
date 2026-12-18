@@ -19,7 +19,11 @@ from clients import DEFAULT_IO_THREADS, init_db
 from core import load_aoi
 from geo import generate_h3_grid
 from protected_areas import DEFAULT_MAX_CLOSED_SHARE, PROTECTED_AREA_TYPES
-from species import update_gbif_occurrences
+from species import (
+    SpeciesFeaturesError,
+    compute_species_features_by_zone,
+    update_gbif_occurrences,
+)
 
 from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.pipelines import update_iucn_taxonomy, update_protected_areas
@@ -116,6 +120,75 @@ register(
         # 1er au 7 servent de retry : la clé d'idempotence contient l'année, un
         # run déjà en success est sauté jusqu'à l'année suivante.
         schedule="*-12-01..07 02:00:00 Europe/Paris",
+    )
+)
+
+
+def _configure_compute_species_features(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--aoi",
+        required=True,
+        help="Label de l'AOI (voir packages/core/aoi/aoi_registry.json).",
+    )
+    parser.add_argument(
+        "--period_year",
+        type=int,
+        default=None,
+        help="Ne calculer que cette année (YYYY). Par défaut : toutes les années "
+        "présentes dans staging.species_occurrences_raw pour l'AOI.",
+    )
+    parser.add_argument(
+        "--iucn_version",
+        default=None,
+        help="Version de la Red List à joindre (ex. '2026-1'). Par défaut : la plus "
+        "récente de staging.iucn_taxa.",
+    )
+
+
+def _run_compute_species_features(args: Namespace) -> None:
+    try:
+        report = compute_species_features_by_zone(
+            aoi_label=args.aoi,
+            period_years=None if args.period_year is None else [args.period_year],
+            iucn_version=args.iucn_version,
+        )
+    except SpeciesFeaturesError as e:
+        # Entrée manquante (staging GBIF ou IUCN vide) : erreur attendue, pas un bug.
+        raise SystemExit(f"compute_species_features_by_zone : {e}") from e
+    if report.failed:
+        # Code de sortie != 0 : visible par systemd / le shell. Relancer la même
+        # commande ne refait que ces années (les autres sont déjà en success).
+        raise SystemExit(
+            f"compute_species_features_by_zone : années en échec, à relancer : "
+            f"{', '.join(map(str, report.failed))} ; "
+            f"en cours ailleurs : {', '.join(map(str, report.running)) or 'aucune'}"
+        )
+    if report.running:
+        # Rien en échec : seulement des années qu'un autre run calcule déjà. Même code que
+        # les autres jobs (75), pour qu'une unité systemd (`SuccessExitStatus=75`) l'ignore.
+        logger.warning(
+            "compute_species_features_by_zone : years running elsewhere, nothing failed",
+            extra={
+                "event": "species_features.running_elsewhere",
+                "context": {"aoi": args.aoi, "running": report.running},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING)
+
+
+register(
+    Job(
+        name="compute_species_features_by_zone",
+        help=(
+            "Joint GBIF et IUCN et compte les espèces par zone et par année "
+            "dans species_features_by_zone."
+        ),
+        run=_run_compute_species_features,
+        configure=_configure_compute_species_features,
+        # Lancé à la main après update_gbif_occurrences_annual (1er-7 décembre) et
+        # après update_iucn_taxonomy (15-21 janvier) : chacun change la source_version.
+        # Le ticket #39 ne fixe pas de fréquence, le timer reste à décider.
+        schedule=None,
     )
 )
 

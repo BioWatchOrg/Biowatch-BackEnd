@@ -377,6 +377,28 @@ pas un calcul pur comme `scoring`). Jamais importé par `apps/api`.
 - `rolling_window(current_year) -> tuple[date, date]` — pure : `(date_min, date_max)` pour la
   fenêtre de 10 ans se terminant à `current_year`.
 
+### `species.names`
+- `normalize_scientific_name(raw) -> str | None` — pure, sans I/O. Réduit un nom scientifique à
+  son binôme en minuscules (`"Parus major Linnaeus, 1758"` → `"parus major"`) : clé de jointure
+  GBIF ↔ IUCN. `None` si le nom n'est pas au niveau espèce (genre, famille, `Parus sp.`). Une
+  sous-espèce donne son espèce (ADR-013).
+
+### `species.features_by_zone` (job, pas une fonction pure — accède à la DB)
+- `compute_species_features_by_zone(aoi_label, period_years=None, iucn_version=None, engine=None)
+  -> ComputeReport` — joint `staging.species_occurrences_raw` et `staging.iucn_taxa`, compte les
+  espèces uniques par zone et par année (total, CR, EN, VU, NT) et écrit
+  `species_features_by_zone` via `job_run` + `upsert`, un run par année. Par défaut : toutes
+  les années présentes dans le staging et la dernière Red List. `ComputeReport` : années
+  `computed` / `skipped` / `failed` / `running`. Lève `SpeciesFeaturesError` avant tout run si
+  une table d'entrée est vide. `vulnerability_weighted_score` reste `NULL`. Lecture de la
+  table : une seule `source_version` par (AOI, année), la plus récente par `computed_at`,
+  puis toutes ses lignes (ADR-013).
+- `aggregate_species_by_zone(pairs, categories) -> (counts, MatchStats)` — pure : paires
+  `(zone_id, nom GBIF)` d'une année → comptes par zone + statistiques de rapprochement
+  (`match_rate`, espèces non rapprochées).
+- `build_category_lookup(taxa) -> dict[str, str]` — pure : lignes `(nom IUCN, catégorie)` →
+  `{binôme: catégorie}` (l'évaluation au niveau espèce l'emporte sur une sous-espèce).
+
 ---
 
 ## packages/protected_areas
