@@ -132,9 +132,30 @@ def test_osm_monthly_import_is_scheduled_by_the_registry():
     )
 
 
+def test_protected_areas_monthly_update_is_scheduled_with_its_memory_cap():
+    """#37 : le 12 du mois, hors des nuits Sentinel (5 au 10) et de l'import OSM (le 5)."""
+    assert "update_protected_areas_monthly\t*-*-12 03:00:00 Europe/Paris\t450M" in (
+        timer_manifest(get_jobs()).splitlines()
+    )
+
+
 def test_osm_compute_features_runs_every_night():
     """#38 : déclenché par timer systemd (pas de SQS), il lit `job_runs` chaque nuit."""
     assert "osm_compute_features\t*-*-* 05:00:00 Europe/Paris\t-" in (
+        timer_manifest(get_jobs()).splitlines()
+    )
+
+
+def test_gbif_occurrences_run_once_a_year_in_december():
+    """Cadence annuelle (ADR-003) : nuits du 1er au 7 décembre, les suivantes en retry."""
+    assert "update_gbif_occurrences_annual\t*-12-01..07 02:00:00 Europe/Paris\t-" in (
+        timer_manifest(get_jobs()).splitlines()
+    )
+
+
+def test_iucn_taxonomy_runs_once_a_year_in_january():
+    """Cadence annuelle (ADR-003) : nuits du 15 au 21 janvier, les suivantes en retry."""
+    assert "update_iucn_taxonomy\t*-01-15..21 04:00:00 Europe/Paris\t-" in (
         timer_manifest(get_jobs()).splitlines()
     )
 
