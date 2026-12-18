@@ -11,6 +11,13 @@ from dataclasses import dataclass
 from geo import H3Cell
 
 
+# Écart absolu de NDVI / NDBI en dessous duquel une différence est du bruit (capteur,
+# nuages résiduels) : une variation plus petite compte 0, et un lot dont l'étendue est plus
+# petite est traité comme constant. Sans ce seuil, le min-max donnerait le rang maximum à un
+# écart de 0,01.
+MIN_DELTA = 0.05
+
+
 @dataclass(frozen=True)
 class Bounds:
     """Bornes min / max d'un indicateur sur le lot de zones."""

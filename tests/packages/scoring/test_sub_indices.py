@@ -1,5 +1,7 @@
 """Tests for the scoring sub-indices (pure functions, no DB)."""
 
+import math
+
 import pytest
 
 from scoring import (
@@ -119,6 +121,28 @@ def test_vegetation_constant_batch_with_reference_scores_no_loss():
     assert vegetation({"a": healthy}, {"a": healthy}).scores == {"a": 0.0}
 
 
+def test_vegetation_noise_on_homogeneous_batch_is_not_max_degradation():
+    # A 0.01 NDVI move in a year is noise, not a degradation, alone or in a homogeneous batch.
+    zones = [f"z{i}" for i in range(5)]
+    current = dict.fromkeys(zones, SatelliteFeatures(ndvi=0.85))
+    reference = dict.fromkeys(zones, SatelliteFeatures(ndvi=0.86))
+    assert set(vegetation(current, reference).scores.values()) == {0.0}
+    assert vegetation({"a": current["z0"]}, {"a": reference["z0"]}).scores == {"a": 0.0}
+
+
+def test_vegetation_near_constant_batch_without_reference_is_none():
+    current = {"a": SatelliteFeatures(ndvi=0.85), "b": SatelliteFeatures(ndvi=0.84)}
+    assert vegetation(current, {}).scores == {"a": None, "b": None}
+
+
+def test_vegetation_small_raw_loss_counts_as_no_loss():
+    current = {"a": SatelliteFeatures(ndvi=0.78), "b": SatelliteFeatures(ndvi=0.2)}
+    reference = {"a": SatelliteFeatures(ndvi=0.8), "b": SatelliteFeatures(ndvi=0.2)}
+    # a: state 1 - (0.58 / 0.6), loss of 0.02 is noise -> state only weighted with 0 loss.
+    expected = 0.4 * (1 - 0.58 / 0.6)
+    assert vegetation(current, reference).scores["a"] == pytest.approx(expected)
+
+
 def test_vegetation_without_current_ndvi_is_none():
     current = {"a": SatelliteFeatures(ndvi=None), "b": SatelliteFeatures(ndvi=0.5)}
     reference = {"a": SatelliteFeatures(ndvi=0.7)}
@@ -211,6 +235,13 @@ def test_dynamic_only_noise_in_batch_scores_zero():
     current["noise"] = SatelliteFeatures(ndvi=0.69, ndbi=-0.29)
     reference["noise"] = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)
     assert dynamic(current, reference).scores["noise"] == 0.0
+
+
+def test_dynamic_nan_reference_is_missing_not_zero():
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current["z"] = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)
+    reference["z"] = SatelliteFeatures(ndvi=math.nan, ndbi=-math.inf)
+    assert dynamic(current, reference).scores["z"] is None
 
 
 def test_dynamic_small_batch_is_none_even_after_a_strong_drop():

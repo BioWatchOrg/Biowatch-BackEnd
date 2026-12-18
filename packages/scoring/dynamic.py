@@ -5,16 +5,11 @@ from collections.abc import Mapping
 from geo import H3Cell
 
 from scoring.features import SatelliteFeatures
-from scoring.normalization import Bounds, normalize_all
+from scoring.normalization import MIN_DELTA, Bounds, clean, normalize_all
 from scoring.result import SubIndexResult
 from scoring.weighting import weighted_mean
 
 DYNAMIC_WEIGHTS: dict[str, float] = {"ndvi_decline": 0.5, "ndbi_increase": 0.5}
-
-# Variation absolue en dessous de laquelle une baisse NDVI / hausse NDBI est du bruit
-# (capteur, nuages résiduels) et compte comme 0 : sans ce seuil, le min-max donnerait le
-# rang maximum à une variation de 0,01 dans un lot stable.
-MIN_DELTA = 0.05
 
 # Nombre minimal de zones avec une variation calculable : en dessous, un classement min-max
 # n'a pas de sens (une zone seule vaudrait toujours 0, même après une forte chute) et
@@ -23,7 +18,12 @@ MIN_BATCH_SIZE = 10
 
 
 def _positive_delta(start: float | None, end: float | None) -> float | None:
-    """`end − start` si c'est une hausse d'au moins `MIN_DELTA`, 0 sinon ; `None` si inconnu."""
+    """`end − start` si c'est une hausse d'au moins `MIN_DELTA`, 0 sinon.
+
+    `None` si une des deux valeurs est absente ou non finie (NaN, ±inf) : une variation
+    inconnue n'est pas une absence de variation.
+    """
+    start, end = clean(start), clean(end)
     if start is None or end is None:
         return None
     delta = end - start
