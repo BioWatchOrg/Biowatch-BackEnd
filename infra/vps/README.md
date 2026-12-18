@@ -226,7 +226,7 @@ Les jobs écrivent leurs artefacts sous `BIOWATCH_DATA_ROOT/<env>` : dans
 
 | Fichier | Posé par | Contenu |
 |---|---|---|
-| `/etc/biowatch/jobs.env` | `60-jobs-deploy.sh` (#27) | `BIOWATCH_ENV=prod`, `BIOWATCH_DATA_ROOT=/var/lib/biowatch/jobs`, `LOG_LEVEL`, jetons des sources (`IUCN_API_TOKEN`, à renseigner à la main) |
+| `/etc/biowatch/jobs.env` | `60-jobs-deploy.sh` (#27) | `BIOWATCH_ENV=prod`, `BIOWATCH_DATA_ROOT=/var/lib/biowatch/jobs`, `LOG_LEVEL`, identifiants des sources (`IUCN_API_TOKEN`, `GBIF_USERNAME`, `GBIF_PASSWORD`, à renseigner à la main) |
 | `/etc/biowatch/db-jobs.env` | `55-postgres.sh` (#23) | `POSTGRES_*` du rôle `biowatch_jobs`, base `biowatch_prod` (le nom DOIT finir par `_prod`, sinon refus de connexion) |
 
 Les deux sont `root 600` : ne jamais mettre de `POSTGRES_*` dans `jobs.env`, ils

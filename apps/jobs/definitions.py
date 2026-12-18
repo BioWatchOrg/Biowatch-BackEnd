@@ -91,6 +91,34 @@ register(
 )
 
 
+# AOI du run annuel planifié : choix produit, pas un défaut technique (même AOI
+# que extract_sentinel_monthly).
+GBIF_ANNUAL_AOI = "idf"
+
+
+def _run_update_gbif_occurrences_annual(args: Namespace) -> None:
+    # Un job planifié est lancé sans argument : l'AOI est fixée ici. L'année N
+    # (fenêtre [N-9, N]) est celle du jour du run, calculée par le package.
+    update_gbif_occurrences(aoi_label=GBIF_ANNUAL_AOI)
+
+
+register(
+    Job(
+        name="update_gbif_occurrences_annual",
+        help=(
+            "Run annuel planifié : update_gbif_occurrences sur l'AOI idf, fenêtre "
+            "[N-9, N] de l'année en cours."
+        ),
+        run=_run_update_gbif_occurrences_annual,
+        # Cadence annuelle (ADR-003, update 2026-10-09) : une fois par an, en décembre pour que
+        # l'année N soit presque complète dans la fenêtre [N-9, N]. Les nuits du
+        # 1er au 7 servent de retry : la clé d'idempotence contient l'année, un
+        # run déjà en success est sauté jusqu'à l'année suivante.
+        schedule="*-12-01..07 02:00:00 Europe/Paris",
+    )
+)
+
+
 def _run_init_db(args: Namespace) -> None:
     init_db()
 
@@ -413,5 +441,9 @@ register(
         name="update_iucn_taxonomy",
         help="Importe la Red List IUCN (espèces de France) dans staging.iucn_taxa.",
         run=_run_update_iucn_taxonomy,
+        # Annuel (ADR-003, update 2026-10-09 : « annuel max »). Les nuits du 15 au 21 janvier servent
+        # de retry : la clé d'idempotence contient la version de la Red List, une
+        # version déjà importée est sautée (un seul appel API).
+        schedule="*-01-15..21 04:00:00 Europe/Paris",
     )
 )
