@@ -116,6 +116,9 @@ register(
         # 1er au 7 servent de retry : la clé d'idempotence contient l'année, un
         # run déjà en success est sauté jusqu'à l'année suivante.
         schedule="*-12-01..07 02:00:00 Europe/Paris",
+        # Premier run prod (21/12/2026, IDF, 4,35 M de lignes) : pic de 646 Mo, cache
+        # disque compris. Marge de ~50 %, le volume GBIF croît chaque année.
+        memory_max="1G",
     )
 )
 

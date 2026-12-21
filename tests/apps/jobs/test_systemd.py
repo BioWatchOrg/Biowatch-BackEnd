@@ -146,9 +146,9 @@ def test_osm_compute_features_runs_every_night():
     )
 
 
-def test_gbif_occurrences_run_once_a_year_in_december():
+def test_gbif_occurrences_run_once_a_year_in_december_with_their_measured_memory_cap():
     """Cadence annuelle (ADR-003) : nuits du 1er au 7 décembre, les suivantes en retry."""
-    assert "update_gbif_occurrences_annual\t*-12-01..07 02:00:00 Europe/Paris\t-" in (
+    assert "update_gbif_occurrences_annual\t*-12-01..07 02:00:00 Europe/Paris\t1G" in (
         timer_manifest(get_jobs()).splitlines()
     )
 
