@@ -37,6 +37,9 @@ packages (voir CLAUDE.md, "Documentation").
 - `related_bucket_ids(bucket) -> list[BucketId]` — tous les buckets (année, bimestre, mois)
   qui couvrent la même période que `bucket`. Utile pour retrouver des features à une
   granularité différente.
+- `previous_year_bucket_id(bucket) -> BucketId` — même période un an plus tôt, même format
+  (`"2025-05"` → `"2024-05"`, `"2025-b03"` → `"2024-b03"`). Référence saisonnière du
+  scoring (perte de NDVI, dynamique).
 - `BucketFormat` (enum : `MONTHLY`, `BIMONTHLY`, `YEARLY`).
 - Exceptions : `UnsupportedBucketFormat`, `UnsupportedDateType`, `InvalidDateString`.
 
@@ -398,6 +401,30 @@ Calcul pur (sans base ni réseau, même règle que `sentinel`) des aires protég
 
 ---
 
+## packages/scoring
+
+Calcul pur des sous-indices (sans base ni réseau, ADR-012). Le job de scoring lit les
+features via `clients`, appelle ces fonctions, puis écrit dans `stress_score_by_zone`.
+Formules et règles : `packages/scoring/README.md`.
+
+- `compute_sub_indices(zones, *, osm, satellite, satellite_reference, species,
+  protection=None) -> SubIndicesBatch` — point d'entrée : tous les sous-indices d'un lot
+  (une AOI × un bucket). `by_zone` donne un `SubIndices` par zone (champs = colonnes
+  `score_*` de `stress_score_by_zone`), `bounds` les bornes de normalisation utilisées.
+- `human_pressure(...)`, `vegetation(...)`, `biodiversity(...)`, `dynamic(...)
+  -> SubIndexResult` — un sous-indice sur le lot (scores par zone + bornes par indicateur).
+- `normalize_all(values) -> (normalisées, Bounds | None)` — min-max d'un indicateur sur le
+  lot. Briques : `compute_bounds(values)`, `normalize(value, bounds)`. Une valeur
+  manquante reste `None`, jamais 0 ; un lot constant donne 0.
+- `weighted_mean(terms) -> float | None` — moyenne de `(poids, valeur)`, termes `None`
+  retirés et poids renormalisés ; `None` si aucun terme n'est présent.
+- `species_vulnerability(features) -> float | None` — score brut `1×NT + 2×VU + 3×EN +
+  4×CR` ; `None` si un compte manque.
+- `SUB_INDICES_VERSION` — version des formules, à incrémenter dès qu'une formule, un poids
+  ou une règle de valeur manquante change.
+
+---
+
 ## Scaffolding jobs (`apps/jobs`)
 
 Pas des fonctions à appeler, mais le pattern pour brancher un nouveau job en CLI sans toucher
@@ -421,6 +448,6 @@ pays).
 
 ## Pas encore de fonctions communes
 
-`packages/scoring`, `packages/ml`, `apps/api` sont encore des packages stubs (seul un
+`packages/ml`, `apps/api` sont encore des packages stubs (seul un
 `__init__.py` vide) au moment de la rédaction de ce fichier — rien à réutiliser depuis eux
 pour l'instant.

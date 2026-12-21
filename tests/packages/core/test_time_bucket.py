@@ -10,6 +10,7 @@ from core import (
     UnsupportedDateType,
     biowatch_now,
     format_bucket_id,
+    previous_year_bucket_id,
     related_bucket_ids,
 )
 
@@ -238,3 +239,19 @@ def test_related_bucket_ids_rejects_malformed(bad):
 
 def test_no_arg_defaults_to_current_date():
     assert format_bucket_id() == format_bucket_id(biowatch_now())
+
+
+# --- previous_year_bucket_id -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bucket", "expected"),
+    [("2025-05", "2024-05"), ("2025-12", "2024-12"), ("2025-b03", "2024-b03"), ("2025", "2024")],
+)
+def test_previous_year_bucket_id_keeps_format(bucket, expected):
+    assert previous_year_bucket_id(bucket) == expected
+
+
+def test_previous_year_bucket_id_rejects_malformed_bucket():
+    with pytest.raises(UnsupportedBucketFormat):
+        previous_year_bucket_id("2025-13")
