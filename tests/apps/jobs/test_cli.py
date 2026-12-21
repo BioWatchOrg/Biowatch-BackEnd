@@ -577,6 +577,17 @@ def test_update_gbif_occurrences_dispatches_the_aoi(monkeypatch):
     assert seen == {"aoi_label": "idf"}
 
 
+def test_update_gbif_occurrences_annual_runs_without_argument_on_idf(monkeypatch):
+    """Le run planifié est lancé sans argument : l'AOI idf est fixée dans le registre."""
+    import jobs.definitions as definitions
+
+    seen = {}
+    monkeypatch.setattr(definitions, "update_gbif_occurrences", lambda **kw: seen.update(kw))
+    args = build_parser().parse_args(["update_gbif_occurrences_annual"])
+    args._run(args)
+    assert seen == {"aoi_label": "idf"}
+
+
 def test_extract_sentinel_explicit_bucket(monkeypatch):
     import jobs.definitions as definitions
 
