@@ -14,7 +14,7 @@ import os
 from argparse import ArgumentParser
 from typing import NoReturn
 
-from clients import DatabaseConfigError, InvalidLogLevelError, setup_logging
+from clients import DatabaseConfigError, InvalidLogLevelError, JobAlreadyRunning, setup_logging
 from core import (
     ENV_VAR,
     ENVS,
@@ -26,6 +26,7 @@ from core import (
 )
 
 import jobs.definitions  # noqa: F401  (import pour peupler le registre)
+from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.registry import get_jobs
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,17 @@ def main() -> None:
         # Levée au premier accès DB (engine paresseux) : base mal nommée pour
         # l'env, variable manquante, URL illisible.
         _exit_on_config_error(env, e)
+    except JobAlreadyRunning as e:
+        # Un seul endroit pour tous les jobs : les jobs laissent remonter l'exception.
+        logger.warning(
+            "job already running, skipping",
+            extra={
+                "event": "cli.already_running",
+                "idempotency_key": e.idempotency_key,
+                "context": {"env": env, "job": args.job},
+            },
+        )
+        raise SystemExit(EXIT_ALREADY_RUNNING) from e
 
 
 if __name__ == "__main__":

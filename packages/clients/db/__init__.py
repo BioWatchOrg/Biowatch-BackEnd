@@ -1,10 +1,13 @@
 from .base import Base
 from .init_db import init_db
 from .job_runs import (
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     RunContext,
+    RunRecord,
     get_failed_zones,
     get_run_status,
+    get_runs,
     job_run,
     record_zone_error,
     record_zone_errors,
@@ -46,8 +49,11 @@ __all__ = [
     "record_zone_errors",
     "get_failed_zones",
     "get_run_status",
+    "JobAlreadyRunning",
+    "get_runs",
     "JobAlreadySucceeded",
     "RunContext",
+    "RunRecord",
     "init_db",
     "InvalidSchemaName",
     "schema_exists",

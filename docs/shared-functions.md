@@ -37,6 +37,9 @@ packages (voir CLAUDE.md, "Documentation").
 - `related_bucket_ids(bucket) -> list[BucketId]` — tous les buckets (année, bimestre, mois)
   qui couvrent la même période que `bucket`. Utile pour retrouver des features à une
   granularité différente.
+- `previous_year_bucket_id(bucket) -> BucketId` — même période un an plus tôt, même format
+  (`"2025-05"` → `"2024-05"`, `"2025-b03"` → `"2024-b03"`). Référence saisonnière du
+  scoring (perte de NDVI, dynamique).
 - `BucketFormat` (enum : `MONTHLY`, `BIMONTHLY`, `YEARLY`).
 - Exceptions : `UnsupportedBucketFormat`, `UnsupportedDateType`, `InvalidDateString`.
 
@@ -85,7 +88,19 @@ packages (voir CLAUDE.md, "Documentation").
   **lecture ou écriture hors job**.
 - `job_run(job_name, scope, idempotency_key, bucket_id=None, engine=None) -> (RunContext, Session)`
   (context manager) — enveloppe un job avec traçabilité (`job_runs`), idempotence et session
-  gérée. Lève `JobAlreadySucceeded` si déjà exécuté avec succès (à catcher pour skip). Marque
+  gérée. Lève `JobAlreadySucceeded` si déjà exécuté avec succès (à catcher pour skip) et
+  `JobAlreadyRunning` si un run de la même clé tourne réellement (verrou advisory PostgreSQL
+  tenu pendant tout le run, libéré par PostgreSQL si le process meurt, no-op hors PostgreSQL) :
+  ne pas l'avaler dans le job, le CLI la traduit en exit 75. Un run resté `running` sans verrou
+  est un run mort, repris. L'exclusion est **au mieux** : si la connexion du verrou tombe en
+  plein run, le verrou est perdu, le run continue et finit `success` ; c'est seulement détecté
+  à la libération et journalisé en ERROR (`job.lock_release_error` / `job.lock_lost`). Les
+  keepalives TCP réduisent le risque d'une coupure par NAT / pare-feu, **sur l'engine de
+  `get_engine()` uniquement** : un appelant qui passe son propre `engine` doit le créer avec
+  `connect_args=KEEPALIVE_CONNECT_ARGS` (`clients.db.session`). Ils **ne protègent pas** d'un
+  tunnel SSH dont le tronçon distant tombe : ajouter `-o ServerAliveInterval=30 -o
+  ExitOnForwardFailure=yes` à la commande `ssh -L`. Le verrou suppose une connexion directe à
+  PostgreSQL : un pooler en mode transaction (PgBouncer) ne le tiendrait pas. Marque
   `partial` si des erreurs par zone ont été enregistrées. **Tout job métier doit passer par
   là** (voir CLAUDE.md, "Accès base de données"). Affecter `run.output_ref` dans le bloc pour
   tracer ce que le run a produit (ex. nom de schéma) : persisté avec le statut final.
@@ -100,6 +115,10 @@ packages (voir CLAUDE.md, "Documentation").
 - `get_run_status(idempotency_key, engine=None) -> str | None` — statut du run pour une clé
   (`None` si aucun run), **sans** créer de ligne `job_runs`. Pour un scheduler qui choisit quoi
   lancer.
+- `get_runs(job_name, statuses=("success",), engine=None) -> list[RunRecord]` — runs d'un
+  job dont le statut est dans `statuses` (plus ancien d'abord), en lecture seule. Pour un job aval qui consomme les sorties d'un
+  autre via `output_ref` sans file de messages (ex. le calcul OSM lit les imports réussis).
+  `RunRecord` : vue figée d'une ligne `job_runs`, détachée de toute session.
 - `schema_exists(name)` / `create_schema(name)` / `drop_schema(name)` (`clients.db.schemas`) —
   gestion des schémas PostgreSQL temporaires (ex. `osm_tmp_*`). Nom validé (minuscules,
   `[a-z0-9_]`, ni `public` ni `pg_*`) avant toute DDL, sinon `InvalidSchemaName`.
@@ -107,7 +126,8 @@ packages (voir CLAUDE.md, "Documentation").
   n'existe pas.
 - `get_engine(echo=False) -> Engine` / `get_sessionmaker(engine=None) -> sessionmaker` —
   construction de l'engine SQLAlchemy depuis les variables d'env (`DATABASE_URL` ou
-  `POSTGRES_*`), mise en cache (`lru_cache`). Lève `DatabaseConfigError` (variable
+  `POSTGRES_*`), mise en cache (`lru_cache`), keepalives TCP activés sur PostgreSQL (`KEEPALIVE_CONNECT_ARGS`, réutilisable pour un engine
+  maison passé à `job_run`). Lève `DatabaseConfigError` (variable
   manquante, URL illisible) ou sa sous-classe `DatabaseEnvMismatchError` (nom de base sans
   le suffixe `_<env>` — contrôlé sur le nom réellement ouvert, `?dbname=` compris). Ces
   erreurs ne contiennent jamais d'URL ni de mot de passe ; le CLI les logge en WARNING
@@ -121,7 +141,7 @@ packages (voir CLAUDE.md, "Documentation").
   métier (jamais d'`INSERT` manuel). Chunké automatiquement sous la limite de bind params
   PostgreSQL. Les colonnes à `onupdate` ORM (ex. `updated_at`) absentes des lignes sont
   rafraîchies au conflit.
-- `JobAlreadySucceeded`, `RunContext` (dataclass), `Base` (déclarative base ORM).
+- `JobAlreadySucceeded`, `JobAlreadyRunning` (exceptions de `job_run`), `RunContext` (dataclass), `Base` (déclarative base ORM).
 - Modèles ORM (`clients.db.models`, source de vérité du schéma) : `ZonesHex`,
   `SatelliteFeaturesByZone`, `OsmFeaturesByZone`, `ProtectedAreasByZone`,
   `SpeciesFeaturesByZone`, `StressScoreByZone`, `JobRun`, `JobRunZoneError`, et dans le schéma
@@ -171,7 +191,27 @@ packages (voir CLAUDE.md, "Documentation").
   slim/drop dans `schema` (qui doit exister) avec le style `clients/osm/style.lua` (bâti,
   routes, landuse urbain, EPSG:4326). Mot de passe passé par `PGPASSWORD`, jamais en argument.
   Processus tué et `Osm2pgsqlError` au-delà de `timeout_s` (3 h par défaut).
+- `measure_zones(session, schema, zone_ids) -> list[ZoneMeasures]` — mesures brutes par zone
+  H3 depuis un schéma `osm_tmp_*`, calculées **en SQL PostGIS** en EPSG:2154 : surface bâtie
+  et landuse urbain (fusionnés par `ST_Union` par cellule : jamais de double compte), longueurs
+  de routes majeures / toutes (m), surface de la cellule (m²). Hexagones reprojetés une fois
+  par requête, objets candidats trouvés via les index GIST d'osm2pgsql. Une zone sans objet a
+  des zéros. Tourne dans la session de l'appelant (l'entourer d'un savepoint).
+- `grid_zone_ids(session, zone_ids) -> list[str]` — sous-ensemble de `zone_ids` présent dans
+  `zones_hex`.
 - Exceptions : `GeofabrikError`, `Osm2pgsqlError`.
+
+### `clients.inpn` (archives INPN : Natura 2000, espaces protégés, ZNIEFF — ADR-011)
+- `archive_last_modified(url, client=None) -> date` — date de publication d'une archive
+  (en-tête `Last-Modified`, UTC) par un simple `HEAD`. Sert de `source_version`.
+- `download_archive(url, dest_dir, client=None) -> Path` — téléchargement vérifié contre
+  `Content-Length`, écrit en `.part` puis renommé. Reprises avec attente croissante sur 429,
+  5xx et coupure réseau (le serveur limite les requêtes rapprochées), `Retry-After` respecté.
+- `read_natura2000_sites` / `read_reserve_sites` / `read_znieff1_sites(archive, work_dir, bbox)
+  -> list[InpnSite]` — sites d'une emprise Lambert-93, géométrie publiée et champs de date
+  bruts. Aucune règle métier. Les archives imbriquées sont repérées par motif, pas par nom.
+- `INPN_SOURCES` — type d'aire protégée → URL de l'archive + lecteur.
+- Exception : `InpnError` (archive introuvable, format ou projection inattendus).
 
 ### `clients.planetary_computer_client` (images Sentinel-2 L2A, ADR-004)
 Accès aux images Sentinel-2 L2A du catalogue Planetary Computer (gratuit, sans compte). Les
@@ -296,8 +336,8 @@ Exportées depuis `geo` (niveau 3) : utilisées par le job d'extraction Sentinel
 - `reproject(geom, from_srid=4326, to_srid=2154) -> BaseGeometry` — **privée au package**
   (niveau 2, pas exportée depuis `geo`) : utilisée par `area_m2`/`length_m` et par
   `raster_h3` (distances en Lambert-93, hexagones reprojetés dans le système UTM d'une image).
-  Transformations mises en cache. Importable via `from geo.metrics import reproject` à
-  l'intérieur de `packages/geo`.
+  Transformations mises en cache. **Exportée depuis `geo`** depuis #37 : le job des aires
+  protégées reprojette les hexagones en Lambert-93, le SRID des référentiels INPN.
 
 ### `geo.intersections`
 - `filter_intersecting(geoms, mask) -> list[BaseGeometry]` — ne garde que les géométries
@@ -342,6 +382,49 @@ pas un calcul pur comme `scoring`). Jamais importé par `apps/api`.
 
 ---
 
+## packages/protected_areas
+
+Calcul pur (sans base ni réseau, même règle que `sentinel`) des aires protégées par zone H3
+(ADR-011). Orchestration dans `apps/jobs/pipelines/protected_areas.py`.
+
+- `site_valid_from(area_type, attrs) -> date | None` — date de début de protection d'un site
+  à partir de ses champs INPN bruts.
+- `compute_zone_coverage(zones, sites) -> (coverage, errors)` — par zone (Lambert-93) :
+  fusion des sites qui la recouvrent, part couverte, date la plus ancienne ; erreurs par zone.
+- `carry_over_rows(current, previous, closed_on, failed_zones=(), max_closed_share=0.2)
+  -> (carried_rows, n_new_closures)` — lignes de l'édition précédente à reporter dans la
+  nouvelle (fermées, nouvellement fermées, ouvertes des zones en erreur) ;
+  `TooManyClosuresError` au-delà du garde-fou.
+- `to_area_rows(...)` — lignes prêtes pour `upsert` dans `protected_areas_by_zone`.
+- `build_source_version(area_type, edition)` / `edition_of(source_version)`,
+  `PROTECTED_AREA_TYPES`, `PIPELINE_VERSION`.
+
+---
+
+## packages/scoring
+
+Calcul pur des sous-indices (sans base ni réseau, ADR-012). Le job de scoring lit les
+features via `clients`, appelle ces fonctions, puis écrit dans `stress_score_by_zone`.
+Formules et règles : `packages/scoring/README.md`.
+
+- `compute_sub_indices(zones, *, osm, satellite, satellite_reference, species,
+  protection=None) -> SubIndicesBatch` — point d'entrée : tous les sous-indices d'un lot
+  (une AOI × un bucket). `by_zone` donne un `SubIndices` par zone (champs = colonnes
+  `score_*` de `stress_score_by_zone`), `bounds` les bornes de normalisation utilisées.
+- `human_pressure(...)`, `vegetation(...)`, `biodiversity(...)`, `dynamic(...)
+  -> SubIndexResult` — un sous-indice sur le lot (scores par zone + bornes par indicateur).
+- `normalize_all(values) -> (normalisées, Bounds | None)` — min-max d'un indicateur sur le
+  lot. Briques : `compute_bounds(values)`, `normalize(value, bounds)`. Une valeur
+  manquante reste `None`, jamais 0 ; un lot constant donne 0.
+- `weighted_mean(terms) -> float | None` — moyenne de `(poids, valeur)`, termes `None`
+  retirés et poids renormalisés ; `None` si aucun terme n'est présent.
+- `species_vulnerability(features) -> float | None` — score brut `1×NT + 2×VU + 3×EN +
+  4×CR` ; `None` si un compte manque.
+- `SUB_INDICES_VERSION` — version des formules, à incrémenter dès qu'une formule, un poids
+  ou une règle de valeur manquante change.
+
+---
+
 ## Scaffolding jobs (`apps/jobs`)
 
 Pas des fonctions à appeler, mais le pattern pour brancher un nouveau job en CLI sans toucher
@@ -351,16 +434,20 @@ fonction de `packages/*` ou d'un pipeline de `apps/jobs/pipelines/`). Ajouter un
 une entrée dans `definitions.py`.
 
 Pipelines existants : `jobs.pipelines.osm_import` (`osm_import_snapshot`,
-`osm_import_scheduled`) — voir `infra/systemd/README.md` pour la planification.
+`osm_import_scheduled`), `jobs.pipelines.osm_features` (`osm_compute_features_pending`,
+`compute_osm_features` : `osm_features_by_zone` + suppression du schéma `osm_tmp_*`) — voir
+`infra/vps/README.md` pour la planification.
 
 Les pipelines qui orchestrent plusieurs packages (API externe → copie brute → table) vivent
-dans `apps/jobs/pipelines/` : ex. `update_iucn_taxonomy()` (France uniquement pour le MVP : la table n'a pas de colonne
+dans `apps/jobs/pipelines/` : ex. `update_protected_areas(aoi_label, area_types=None,
+resolution=None, max_closed_share=0.2)` (archives INPN → `protected_areas_by_zone`, un
+`job_run` par type), `update_iucn_taxonomy()` (France uniquement pour le MVP : la table n'a pas de colonne
 pays).
 
 ---
 
 ## Pas encore de fonctions communes
 
-`packages/scoring`, `packages/ml`, `apps/api` sont encore des packages stubs (seul un
+`packages/ml`, `apps/api` sont encore des packages stubs (seul un
 `__init__.py` vide) au moment de la rédaction de ce fichier — rien à réutiliser depuis eux
 pour l'instant.

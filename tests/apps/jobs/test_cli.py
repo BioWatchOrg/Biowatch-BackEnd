@@ -13,6 +13,7 @@ import logging
 import os
 
 import pytest
+from clients import JobAlreadyRunning
 from core import ENV_VAR
 
 import jobs.cli as cli
@@ -26,6 +27,7 @@ REQUIRED_ARGS = {
     "extract_sentinel": ["--aoi", "paris", "--bucket_id", "2025-05"],
     "backfill_sentinel": ["--aoi", "paris", "--months", "2016-01"],
     "osm_import_snapshot": ["--aoi", "idf", "--bucket", "2016"],
+    "update_protected_areas": ["--aoi", "idf"],
 }
 
 
@@ -495,6 +497,58 @@ def test_init_db_reaches_the_dev_database_through_the_guards(
     assert "db.init_db.success" in events
 
 
+def test_osm_compute_features_defaults_to_every_pending_import():
+    args = build_parser().parse_args(["osm_compute_features"])
+    assert (args.aoi, args.bucket) == (None, None)
+
+
+def test_osm_compute_features_calls_its_pipeline_with_filters(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    calls: list[dict] = []
+
+    def pending(**kw):
+        calls.append(kw)
+        return ComputeReport(computed=["idf/2016"])
+
+    monkeypatch.setattr(definitions, "osm_compute_features_pending", pending)
+    args = build_parser().parse_args(["osm_compute_features", "--aoi", "idf", "--bucket", "2016"])
+    args._run(args)
+    assert calls == [{"aoi_label": "idf", "bucket": "2016"}]
+
+
+@pytest.mark.parametrize(
+    "report_kw",
+    [{"failed": ["idf/2016"]}, {"partial": ["idf/2017"]}],
+)
+def test_osm_compute_features_exits_non_zero_on_failed_or_partial(monkeypatch, report_kw):
+    """Code != 0 : systemd marque l'unité en échec, visible et alertable."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions, "osm_compute_features_pending", lambda **kw: ComputeReport(**report_kw)
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit, match="osm_compute_features"):
+        args._run(args)
+
+
+def test_osm_compute_features_missing_schema_is_not_an_exit_error(monkeypatch):
+    """Un schéma disparu demande une réimport (action humaine), signalé en WARNING."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(missing_schema=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    args._run(args)
+
+
 def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
     """Sans --bucket_id, le job traite le mois précédent (run mensuel du timer)."""
     import jobs.definitions as definitions
@@ -510,6 +564,28 @@ def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
     args._run(args)
     assert seen["bucket"] == "2026-09"
     assert seen["io_threads"] == 16
+
+
+def test_update_gbif_occurrences_dispatches_the_aoi(monkeypatch):
+    """La sous-commande transmet `--aoi` à `update_gbif_occurrences`."""
+    import jobs.definitions as definitions
+
+    seen = {}
+    monkeypatch.setattr(definitions, "update_gbif_occurrences", lambda **kw: seen.update(kw))
+    args = build_parser().parse_args(["update_gbif_occurrences", "--aoi", "idf"])
+    args._run(args)
+    assert seen == {"aoi_label": "idf"}
+
+
+def test_update_gbif_occurrences_annual_runs_without_argument_on_idf(monkeypatch):
+    """Le run planifié est lancé sans argument : l'AOI idf est fixée dans le registre."""
+    import jobs.definitions as definitions
+
+    seen = {}
+    monkeypatch.setattr(definitions, "update_gbif_occurrences", lambda **kw: seen.update(kw))
+    args = build_parser().parse_args(["update_gbif_occurrences_annual"])
+    args._run(args)
+    assert seen == {"aoi_label": "idf"}
 
 
 def test_extract_sentinel_explicit_bucket(monkeypatch):
@@ -660,3 +736,207 @@ def test_backfill_sentinel_exits_non_zero_with_retry_command(monkeypatch):
     message = str(exc.value)
     assert "incomplets : 2016-02" in message and "échec : 2019-07" in message
     assert "--months 2016-02,2019-07" in message
+
+
+def test_update_protected_areas_defaults_to_every_type_and_the_aoi_resolution():
+    args = build_parser().parse_args(["update_protected_areas", "--aoi", "idf"])
+    assert args.type is None
+    assert args.h3_res is None
+    assert args.max_closed_share == 0.2
+
+
+def test_update_protected_areas_rejects_an_unknown_type():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["update_protected_areas", "--aoi", "idf", "--type", "pnr"])
+
+
+def test_update_protected_areas_dispatches_its_options(monkeypatch):
+    import jobs.definitions as definitions
+
+    calls: list[dict] = []
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return {"reserve": "success", "znieff_type1": "skipped"}
+
+    monkeypatch.setattr(definitions, "update_protected_areas", fake)
+    args = build_parser().parse_args(
+        [
+            "update_protected_areas",
+            "--aoi",
+            "idf",
+            "--type",
+            "reserve",
+            "--type",
+            "znieff_type1",
+            "--h3_res",
+            "7",
+            "--max_closed_share",
+            "1",
+        ]
+    )
+    args._run(args)
+
+    assert calls == [
+        {
+            "aoi_label": "idf",
+            "area_types": ["reserve", "znieff_type1"],
+            "resolution": 7,
+            "max_closed_share": 1.0,
+        }
+    ]
+
+
+def test_update_protected_areas_exits_non_zero_when_a_type_is_to_retry(monkeypatch):
+    """Code de sortie != 0 : systemd marque le run mensuel en échec (visible, alertable)."""
+    import jobs.definitions as definitions
+
+    monkeypatch.setattr(
+        definitions,
+        "update_protected_areas",
+        lambda **kw: {"natura2000": "success", "reserve": "failed", "znieff_type1": "partial"},
+    )
+    args = build_parser().parse_args(["update_protected_areas", "--aoi", "idf"])
+
+    with pytest.raises(SystemExit, match=r"reserve \(failed\), znieff_type1 \(partial\)"):
+        args._run(args)
+
+
+def test_update_protected_areas_only_running_types_exits_75(monkeypatch):
+    """Seuls des types traités par un autre run : pas un échec, même code que les autres jobs."""
+    import jobs.definitions as definitions
+
+    monkeypatch.setattr(
+        definitions,
+        "update_protected_areas",
+        lambda **kw: {"natura2000": "skipped", "reserve": "running", "znieff_type1": "running"},
+    )
+    args = build_parser().parse_args(["update_protected_areas", "--aoi", "idf"])
+
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+
+
+def test_update_protected_areas_failure_plus_running_exits_1(monkeypatch):
+    """Un vrai échec reste un échec : le type en cours ailleurs ne le masque pas en 75."""
+    import jobs.definitions as definitions
+
+    monkeypatch.setattr(
+        definitions,
+        "update_protected_areas",
+        lambda **kw: {"natura2000": "running", "reserve": "failed", "znieff_type1": "success"},
+    )
+    args = build_parser().parse_args(["update_protected_areas", "--aoi", "idf"])
+
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+
+    assert _exit_status(exc.value) == 1
+
+
+def test_update_protected_areas_monthly_runs_every_type_on_idf(monkeypatch):
+    import jobs.definitions as definitions
+
+    calls: list[dict] = []
+    monkeypatch.setattr(definitions, "update_protected_areas", lambda **kw: calls.append(kw) or {})
+    args = build_parser().parse_args(["update_protected_areas_monthly"])
+    args._run(args)
+
+    assert calls == [
+        {"aoi_label": "idf", "area_types": None, "resolution": None, "max_closed_share": 0.2}
+    ]
+
+
+def test_backfill_sentinel_only_running_months_exits_75_not_1(monkeypatch):
+    """Seuls des mois « en cours ailleurs » : pas un échec, même code que le job unique (75)."""
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport(running=["2016-02", "2016-03"]))
+    args = _backfill_args("--from", "2016-01", "--to", "2016-03")
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+
+
+def test_backfill_sentinel_failure_plus_running_exits_1_and_hint_excludes_running(monkeypatch):
+    """Un vrai échec reste un échec (1) ; la commande suggérée ne rejoue pas le mois en cours."""
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport(failed=["2019-07"], running=["2020-01"]))
+    args = _backfill_args("--from", "2016-01", "--to", "2020-12")
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == 1
+    message = str(exc.value)
+    assert "en cours ailleurs : 2020-01" in message
+    assert "--months 2019-07" in message
+    assert "--months 2019-07,2020-01" not in message
+
+
+def test_osm_compute_features_only_running_imports_exits_75(monkeypatch):
+    """Seuls des imports en cours ailleurs : pas un échec, même code que les autres jobs (75)."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(running=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+
+
+def test_osm_compute_features_failure_plus_running_exits_1(monkeypatch):
+    """Un vrai échec reste un échec (1), l'import en cours est listé à part."""
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(failed=["idf/2017"], running=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert _exit_status(exc.value) == 1
+    assert "en cours ailleurs : idf/2016" in str(exc.value)
+
+
+def test_osm_compute_features_nothing_to_report_exits_zero(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.pipelines.osm_features import ComputeReport
+
+    monkeypatch.setattr(
+        definitions,
+        "osm_compute_features_pending",
+        lambda **kw: ComputeReport(computed=["idf/2016"]),
+    )
+    args = build_parser().parse_args(["osm_compute_features"])
+    args._run(args)  # ne lève pas
+
+
+def test_already_running_exits_75_and_logs_a_warning(monkeypatch, project_root, capsys):
+    """Un autre run tient la clé : sortie 75 (EX_TEMPFAIL) + WARNING, jamais un traceback."""
+
+    def fake_run(_args):
+        raise JobAlreadyRunning("k1")
+
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    (project_root / ".env.dev").write_text("")
+    monkeypatch.setattr(cli, "get_jobs", lambda: _fake_job(fake_run))
+    monkeypatch.setattr("sys.argv", ["biowatch-jobs", "fake_job"])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert _exit_status(exc.value) == cli.EXIT_ALREADY_RUNNING == 75
+    events = [
+        e for e in _json_events(capsys.readouterr().out) if e["event"] == "cli.already_running"
+    ]
+    assert [(e["level"], e["context"]["idempotency_key"]) for e in events] == [("WARNING", "k1")]

@@ -4,10 +4,11 @@ import os
 import uuid
 from contextlib import contextmanager
 
+import pytest
 from sqlalchemy import create_engine, func, select
 
 import geo.h3_grid as h3_grid
-from clients import JobAlreadySucceeded
+from clients import JobAlreadyRunning, JobAlreadySucceeded
 
 GOLDEN_AOI = "idf"
 GOLDEN_RES = 5
@@ -231,3 +232,17 @@ def test_env_discriminates_the_idempotency_key_of_the_job(monkeypatch, project_r
             source_version=version,
             env=env,
         )
+
+
+def test_generate_h3_grid_lets_already_running_propagate(monkeypatch, project_root):
+    """Un run de la même clé tourne ailleurs : l'exception remonte (jusqu'au CLI), pas de skip muet."""
+
+    @contextmanager
+    def fake_job_run(*args, idempotency_key="", **kwargs):
+        raise JobAlreadyRunning(idempotency_key)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(h3_grid, "job_run", fake_job_run)
+
+    with pytest.raises(JobAlreadyRunning):
+        h3_grid.generate_h3_grid(GOLDEN_AOI, GOLDEN_RES)

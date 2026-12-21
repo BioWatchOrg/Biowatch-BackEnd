@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import create_engine, func, select, text
 
 from clients.db import (
+    JobAlreadyRunning,
     JobAlreadySucceeded,
     JobRun,
     JobRunZoneError,
@@ -13,6 +14,7 @@ from clients.db import (
     record_zone_error,
     record_zone_errors,
 )
+from clients.db.job_runs import _advisory_key
 from clients.db.session import get_sessionmaker
 
 KEY = "abc123"
@@ -65,6 +67,29 @@ def test_marks_failed_and_reraises(engine):
     assert run.status == "failed"
     assert "boom" in run.error_message
     assert run.ended_at is not None
+
+
+def test_failed_status_write_error_does_not_mask_the_job_error(engine, monkeypatch, caplog):
+    """Si écrire le statut `failed` échoue aussi, l'erreur du job reste celle qui remonte.
+
+    La ligne reste `running` (reprise au prochain run) et l'échec d'écriture est journalisé.
+    """
+    import logging
+
+    import clients.db.job_runs as job_runs_module
+
+    def broken_finish(*args, **kwargs):
+        raise RuntimeError("status write failed")
+
+    monkeypatch.setattr(job_runs_module, "_finish_run", broken_finish)
+
+    with caplog.at_level(logging.ERROR, logger="clients.db.job_runs"):
+        with pytest.raises(ValueError, match="boom"):
+            with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine):
+                raise ValueError("boom")
+
+    assert _get_run(engine).status == "running"
+    assert "job.status_write_error" in [getattr(r, "event", None) for r in caplog.records]
 
 
 def test_yielded_session_commits_on_success(engine):
@@ -222,3 +247,22 @@ def test_skip_of_succeeded_job_logs_no_error(engine, caplog):
         with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine):
             pass  # pragma: no cover
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_advisory_key_is_stable_distinct_and_int64():
+    assert _advisory_key("abc") == _advisory_key("abc")
+    assert _advisory_key("abc") != _advisory_key("abd")
+    for key in ("abc", "abd", ""):
+        assert -(2**63) <= _advisory_key(key) < 2**63
+
+
+def test_no_lock_on_sqlite_running_run_is_still_resumed(engine):
+    """SQLite has no advisory lock: the lock is a no-op, a `running` run is resumed."""
+    with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine):
+        try:
+            with job_run("ingest", scope="idf", idempotency_key=KEY, engine=engine):
+                pass
+        except JobAlreadyRunning:  # pragma: no cover - must not happen on SQLite
+            pytest.fail("no advisory lock expected on SQLite")
+    assert _count_runs(engine) == 1
+    assert _get_run(engine).status == "success"

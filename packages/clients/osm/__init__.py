@@ -6,6 +6,7 @@ from .geofabrik import (
     snapshot_for,
     snapshot_from_urls,
 )
+from .features import ZoneMeasures, grid_zone_ids, measure_zones
 from .osm2pgsql import STYLE_VERSION, Osm2pgsqlError, run_osm2pgsql
 
 __all__ = [
@@ -15,6 +16,9 @@ __all__ = [
     "download",
     "snapshot_for",
     "snapshot_from_urls",
+    "ZoneMeasures",
+    "grid_zone_ids",
+    "measure_zones",
     "STYLE_VERSION",
     "Osm2pgsqlError",
     "run_osm2pgsql",

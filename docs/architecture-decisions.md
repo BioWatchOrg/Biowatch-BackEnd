@@ -752,3 +752,284 @@ shell, ni clé SSH, ni sudo.
 dépasse un, ou si un job a besoin d'un timeout ou d'une identité propre : ajouter alors le
 champ au `Job` et au manifeste, validé de la même façon (comme `memory_max`, ajouté pour
 l'extraction Sentinel-2), plutôt qu'une unité par job écrite à la main.
+
+---
+
+## ADR-009 — `job_run` : verrou advisory PostgreSQL contre les exécutions simultanées d'une même clé (#102)
+
+**Statut** : actif
+
+**Contexte**
+
+`job_run` reprenait tout run non-`success`, y compris un run `running` qui tourne réellement.
+Deux exécutions simultanées de la même `idempotency_key` (timer systemd + lancement manuel,
+deux backfills) se marchaient dessus : schéma `osm_tmp_*` supprimé en cours d'import, double
+calcul Sentinel, `started_at` et erreurs de zone écrasés. Les runs viennent de machines
+différentes (VPS, poste de backfill via tunnel SSH) : un verrou de fichier ne convient pas.
+
+**Décision**
+
+`job_run` prend un `pg_try_advisory_lock` par clé, sur une connexion dédiée en `AUTOCOMMIT`,
+**avant** d'écrire quoi que ce soit, et le tient jusqu'à la fin du run. Un second run de la même
+clé lève `JobAlreadyRunning` sans toucher à la ligne `job_runs` du premier. Le CLI traduit
+l'exception à un seul endroit : WARNING `cli.already_running` + code de sortie **75**
+(`EX_TEMPFAIL`), que les unités systemd déclarent en `SuccessExitStatus=75` (un chevauchement
+n'est pas une unité en échec). La clé du verrou est un entier 64 bits tiré de
+`sha256("biowatch:job_run:" + idempotency_key)`. Hors PostgreSQL (tests SQLite), le verrou est un
+no-op.
+
+**Pourquoi**
+
+- Aucune migration de schéma, aucune transaction ouverte pendant le run, et PostgreSQL libère le
+  verrou si le process meurt : un run `running` sans verrou est un run mort, repris comme avant.
+- `SELECT … FOR UPDATE NOWAIT` sur la ligne `job_runs` écarté : la ligne n'existe pas au premier
+  run, il faudrait une transaction ouverte pendant tout le run, et les écritures de statut (autre
+  transaction) se bloqueraient sur leur propre verrou.
+- Heartbeat / bail (`heartbeat_at` + thread) écarté : migration, thread et seuils à régler pour
+  un besoin que le verrou couvre sans rien persister.
+- Le défaut est commun à tous les jobs, donc corrigé dans `job_run` : tous les sites d'appel
+  sont couverts (6 au moment de l'ADR : grille H3, GBIF, extraction Sentinel, import OSM,
+  calcul des features OSM, IUCN, plus les orchestrateurs backfill et `osm_import_scheduled`),
+  pas les 3 cités par le ticket. **Tout nouveau site d'appel de `job_run` doit laisser
+  `JobAlreadyRunning` remonter jusqu'au CLI**, ou la traiter explicitement (comme un
+  orchestrateur qui boucle sur plusieurs runs) : un `except Exception` autour d'un `job_run` la
+  compterait comme un échec.
+
+**Choix associés**
+
+- `JobAlreadyRunning` est distincte de `JobAlreadySucceeded` : « fait » et « pas fait, quelqu'un
+  s'en occupe » ne se traitent pas pareil. Les jobs la laissent remonter au CLI.
+- Backfill Sentinel : un mois « en cours ailleurs » va dans `BackfillReport.running`, **hors**
+  `to_retry` (le rejouer de force entrerait en collision avec le run qui le traite). Sortie 1 s'il
+  reste des échecs / incomplets, 75 s'il ne reste que des mois `running`.
+- `osm_import_scheduled` relance l'exception sans le log `region_failed` : une région en cours
+  n'est pas un échec.
+- Keepalives TCP sur l'engine de `get_engine()` (`KEEPALIVE_CONNECT_ARGS`).
+
+**Limites assumées**
+
+- **Exclusion « au mieux ».** Si la connexion du verrou tombe en plein run, PostgreSQL libère le
+  verrou, le run continue et finit `success` ; un second run peut démarrer entre-temps. C'est
+  seulement détecté à la libération (ERROR `job.lock_lost` / `job.lock_release_error`). Les
+  keepalives couvrent NAT et pare-feu sur l'engine de `get_engine()` uniquement, **pas** un
+  tunnel `ssh -L` dont le tronçon distant tombe (ajouter `-o ServerAliveInterval=30 -o
+  ExitOnForwardFailure=yes`).
+- Suppose une connexion directe à PostgreSQL : un pooler en mode transaction (PgBouncer) ne
+  tiendrait pas un verrou de session.
+- Un run bloqué qui garde son verrou fait sortir tous les déclenchements suivants en 75, et
+  `SuccessExitStatus=75` garde l'unité verte : un job coincé devient invisible tant qu'aucune
+  alerte ne surveille des `cli.already_running` répétés. `TimeoutStartSec=6h` finit par tuer le
+  process, ce qui libère le verrou.
+- `osm_import_scheduled` abandonne le mois si la région choisie est déjà en cours, au lieu
+  d'essayer la suivante.
+
+**Remise en cause**
+
+À revoir si la perte du verrou en cours de run se produit en pratique (re-vérifier le verrou
+avant le commit et marquer le run `partial` / `failed`), si un pooler en mode transaction est
+introduit, ou si l'absence d'alerte sur les runs bloqués masque un mois manquant.
+
+---
+
+## ADR-010 — Calcul OSM : un run `partial` est final et supprime le schéma brut
+
+**Statut** : actif (dérogation à la règle « `partial` → retry » de `CLAUDE.md`, à valider en
+review de #107)
+
+**Contexte**
+
+Le calcul des features OSM (#38) lit un schéma `osm_tmp_*` importé par #35 (plusieurs Go
+pour une région), écrit `osm_features_by_zone` puis doit supprimer le schéma (« cleanup
+obligatoire »). La règle d'idempotence du projet dit qu'un run `partial` peut être relancé ;
+relancer suppose de garder les données brutes.
+
+**Décision**
+
+1. Seules les erreurs **dues aux données d'une zone** sont des erreurs de zone : SQLSTATE
+   `XX000` (erreurs GEOS de PostGIS : `TopologyException`, géométrie invalide — vérifié sur
+   PostGIS 3.4) et classe `22` (`data_exception`). Elles vont dans `job_run_zone_errors` et
+   le run finit `partial`.
+2. Toute autre erreur (timeout `57014`, disque/mémoire `53xxx`, deadlock `40P01`, connexion
+   perdue…) fait échouer le run (`failed`) : rollback, schéma **conservé**, retry au prochain
+   timer.
+3. Un run `partial` est **final** côté scheduler : ses lignes sont gardées et le schéma est
+   supprimé, comme après un `success`.
+
+**Pourquoi**
+
+- Une erreur GEOS sur une zone est déterministe : même donnée, même requête, même échec.
+  Relancer chaque nuit ne corrigerait rien et garderait indéfiniment des Go de données brutes.
+- Le point 1 garantit qu'un incident d'infrastructure ne peut pas finir en `partial` : les
+  données brutes ne sont jamais supprimées après une erreur transitoire.
+
+**Limites assumées**
+
+- Les zones en échec d'un `partial` restent sans ligne jusqu'au réimport suivant (nouveau
+  `STYLE_VERSION`, ou bucket suivant). Elles sont listées dans `job_run_zone_errors`.
+- `XX000` est le code générique `internal_error` de PostgreSQL : une erreur interne non
+  géométrique serait aussi comptée comme erreur de zone. Elles sont rares, et une proportion
+  anormale de zones en échec reste visible (statut `partial`, code de sortie != 0).
+
+**Remise en cause**
+
+Si les zones `partial` deviennent fréquentes, ou si le calcul doit pouvoir être rejoué sans
+réimport (ex. itérations rapides sur `COMPUTE_VERSION`), conserver le schéma sur `partial`
+avec un nombre de retries borné.
+
+---
+
+## ADR-011 — Aires protégées : archives INPN, une ligne par zone et par type, `valid_to` déduit d'une édition à l'autre
+
+**Statut** : actif
+
+**Contexte**
+
+`update_protected_areas` (#37) alimente `protected_areas_by_zone` (Natura 2000, réserves
+naturelles, ZNIEFF de type I) pour le sous-indice de protection. Le ticket était bloqué
+depuis la cyberattaque de l'INPN (juillet 2025). Depuis la reconstruction du site, les
+référentiels ne sont plus que des archives à nom fixe, écrasées à chaque mise à jour
+(https://inpn.mnhn.fr/referentiels-donnees) : ni API, ni historique des éditions, ni date de
+fin de protection. Les anciennes URL de téléchargement et le WMS ne répondent plus.
+
+**Décision**
+
+- **Source** : les trois archives `assets.patrinat.fr/files/donnees/{natura2000,ep,znieff}/…zip`
+  (Licence Ouverte pour Natura 2000 et ZNIEFF). Les réserves sont lues dans la base des
+  espaces protégés au format CNIG (`AbreviationENP` ∈ `rnn`, `rnr`, `rnc`).
+- **`source_version`** = `inpn_<type>_<Last-Modified de l'archive>_v<PIPELINE_VERSION>`. Le
+  job fait un `HEAD` par archive : inchangée, même clé, run sauté sans téléchargement.
+- **Une ligne par zone et par type** : les sites du même type qui touchent la zone sont
+  fusionnés ; `coverage_ratio` = part de la zone couverte (calcul en Lambert-93),
+  `valid_from` = date du plus ancien de ces sites. Pas de ligne quand la couverture est nulle.
+- **`valid_from`** : `DateCreaENP` (réserves) ; première désignation pour Natura 2000
+  (`spa_date_init` pour une ZPS, `sac_date_init` → `date_first_con` → `date_prop` pour une
+  SIC — jamais `spa_date` / `sac_date`, qui portent le dernier arrêté) ; `DATE_CREA` pour les
+  ZNIEFF, `1982-01-01` à défaut.
+- **`valid_to`** : une zone couverte dans l'édition précédente et absente de la nouvelle est
+  fermée à la date de la nouvelle édition. Chaque `source_version` porte un **état complet**
+  (lignes ouvertes + lignes fermées reportées) : le lecteur ne lit que la plus récente **par
+  (type, AOI)**, puis filtre sur `valid_from` / `valid_to` à la date du bucket. La table n'a
+  pas de colonne AOI : la `source_version` est commune à toutes les AOI d'un même type, et
+  deux AOI mises à jour à des dates différentes n'ont pas la même « plus récente ». Il faut
+  donc la chercher parmi les zones de l'AOI (jointure sur `zones_hex`), sans quoi une AOI
+  pas encore à jour paraîtrait non protégée. « Plus récente » = date de l'archive dans la
+  `source_version`, pas `computed_at` (un recalcul tardif d'une ancienne édition ne la rend
+  pas plus récente).
+  Deux exceptions à la fermeture : une **zone en erreur** dans le run (`partial`) garde sa
+  ligne ouverte précédente telle quelle (sa couverture est inconnue, pas nulle) ; avec la
+  **même archive** (seule la version de calcul a changé), rien n'est fermé et une ligne
+  ouverte qui disparaît est abandonnée : elle venait de l'ancien calcul, pas d'un
+  déclassement. Autre cas qui perd de l'historique : si une zone reste couverte mais que son
+  plus ancien site disparaît, `valid_from` devient plus récent (la date la plus ancienne vaut
+  pour toute la couverture fusionnée) ; l'ancienne date de début n'est ni reportée ni fermée.
+- **Garde-fou** : si une nouvelle édition ferait fermer plus de 20 % des zones ouvertes d'un
+  type (à partir de 10 fermetures), le run échoue sans rien écrire (`--max_closed_share 1`
+  pour forcer une baisse réelle).
+- **Pas de `bucket_id`** : une protection est un intervalle, pas une mesure par période.
+- **Un `job_run` par type et par AOI**, scope `<aoi>:<type>` : une source en échec ne bloque
+  pas les deux autres. Timer mensuel, le 12 à 03:00 (`update_protected_areas_monthly`).
+- **Code** : lecture dans `clients.inpn` (pyogrio, ajouté pour lire shapefile et GeoPackage
+  sans geopandas), calcul pur dans `packages/protected_areas` (même règle que `sentinel`),
+  orchestration dans `apps/jobs/pipelines/protected_areas.py`.
+
+**Pourquoi**
+
+- L'INPN est l'organisme de référence pour ces trois périmètres ; les archives sont gratuites,
+  stables en format et lisibles sans compte.
+- `Last-Modified` est le seul repère d'édition commun aux trois archives (l'édition affichée
+  sur la page, 12/2024, 10/2026, 06/2025, n'est lisible ni de la même façon ni de façon fiable
+  dans les fichiers).
+- Une ligne par site et par zone multiplierait les lignes sans servir le score, qui a besoin
+  de savoir si une zone est protégée, à quel point et depuis quand.
+- Sans historique publié, constater la disparition d'une zone entre deux éditions est la
+  seule façon d'obtenir une date de fin. Un passage mensuel garde cette date proche de la
+  publication réelle, pour le coût d'un `HEAD` les mois sans nouveauté.
+
+**Limites assumées**
+
+- **Les fins ne sont connues qu'à partir du premier import.** Une zone déclassée avant reste
+  invisible. Seul Natura 2000 aurait un historique rattrapable (versions annuelles de l'Agence
+  européenne pour l'environnement, fin 2009 → fin 2024) : non fait, les déclassements sont rares.
+- `valid_to` peut être en retard de l'écart entre deux éditions.
+- La date la plus ancienne vaut pour toute la couverture fusionnée : une zone touchée par un
+  site de 1990 et un de 2020 est déclarée couverte à 100 % de sa part depuis 1990. L'écart ne
+  joue que pour les sites créés après 2016 (216 désignations Natura 2000 sur 1 750).
+- `DATE_CREA` (ZNIEFF) est une date d'enregistrement en base, pas une date scientifique :
+  43 % des zones de type I valent `1982-01-01`.
+- Hors périmètre : ZNIEFF de type II et marines, parcs nationaux, PNR, réserves biologiques,
+  périmètres de protection. Les parcs et PNR sont dans le même fichier que les réserves.
+
+**Remise en cause**
+
+À revoir si l'INPN republie une API ou un historique des éditions, si le score a besoin d'un
+autre type de protection (étendre `PROTECTED_AREA_TYPES` et le filtre du lecteur), ou si les
+dates fusionnées faussent le sous-indice (passer alors à une ligne par période de couverture).
+
+---
+
+## ADR-012 — Sous-indices : normalisation par lot, valeurs manquantes, référence N−1 (#41)
+
+**Statut** : actif
+
+**Contexte**
+
+La tâche Notion « 1. Calcul des sous-indices » fixe les indicateurs, les poids et la
+normalisation min-max, mais pas la gestion des valeurs manquantes (case de la DoR non
+cochée), la population du min/max, ni la période de référence de la perte de NDVI et de la
+dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fonctions de
+`packages/scoring`.
+
+**Décision**
+
+1. **Min/max calculés sur le lot** de zones scorées ensemble (une AOI × un bucket), passé en
+   argument. Si toutes les zones ont la même valeur (`max == min`), chacune vaut 0. Exception :
+   l'état de végétation, inversé (`1 − ndvi_norm`), vaut `None` sur un lot homogène (étendue
+   du NDVI inférieure à `MIN_DELTA`), sinon une forêt saine homogène sortirait en dégradation
+   maximale à cause d'un écart de bruit. Les bornes utilisées sont renvoyées
+   avec les scores (`SubIndicesBatch.bounds`).
+2. **Valeur manquante ≠ 0.** Un indicateur `None` (ou NaN) est retiré et les poids restants
+   sont renormalisés. Si tous les indicateurs d'un sous-indice manquent, le sous-indice vaut
+   `None`. Les lignes satellites `is_valid_data = false` sont traitées comme manquantes (pas
+   de seuil `cloud_score` supplémentaire : `is_valid_data` en est déjà le garde-fou).
+3. **Référence temporelle = même période un an plus tôt** (`core.previous_year_bucket_id`),
+   pour neutraliser le cycle saisonnier du NDVI. Pour la perte de NDVI, NDVI actuel et de
+   référence partagent les mêmes bornes, sinon leur différence n'a pas de sens. Dynamique :
+   `w1 = w2 = 0.5`. Garde-fous contre le bruit et les petits lots :
+   - une variation inférieure à `MIN_DELTA = 0.05` (NDVI ou NDBI) est du bruit et compte 0,
+     sinon une baisse de 0,01 dans un lot stable prendrait le rang maximum. Cela vaut pour la
+     dynamique comme pour la perte de NDVI de la végétation ;
+   - si moins de `MIN_BATCH_SIZE = 10` zones ont une variation calculable, la variation vaut
+     `None` pour tout le lot : une zone seule vaudrait toujours 0, même après une forte chute.
+4. **Tous les sous-indices dans [0, 1]**, biodiversité comprise (Notion disait 0-100), pour
+   que les pondérations du score global restent homogènes.
+5. **Biodiversité et protection restent séparées** : `score_biodiversity` ne mélange pas la
+   protection. La combinaison `0.7 × espèces + 0.3 × protection` relève du score global
+   (tâche 2), qui doit accepter `score_protection = None` (renormalisation, point 2).
+6. Le score brut espèces `1·NT + 2·VU + 3·EN + 4·CR` est recalculé depuis les comptes, dans
+   `scoring` : la formule vit à un seul endroit. Un compte manquant rend le score brut `None`.
+
+**Pourquoi**
+
+- Le lot est la seule population connue au moment du calcul, sans référentiel figé à
+  maintenir ; les bornes renvoyées rendent chaque score explicable et reproductible.
+- Remplacer un manque par 0 ferait passer une zone sans données pour une zone sans pression.
+
+**Limites assumées**
+
+- Un score est relatif au lot : comparer deux AOI ou deux buckets compare des rangs, pas des
+  valeurs absolues. La contextualisation par type de territoire (`CLAUDE.md`) n'est pas
+  traitée ici.
+- Une valeur extrême du lot écrase les autres zones vers 0 (sensibilité du min-max aux
+  extrêmes).
+- Dynamique : si toutes les zones du lot se dégradent de la même façon, le lot est constant et
+  chacune vaut 0. Le score classe les zones entre elles, il ne mesure pas une dégradation
+  absolue. `MIN_DELTA` et `MIN_BATCH_SIZE` sont des valeurs initiales, à recaler avec la
+  validation des méthodes (tâche 4).
+- `species_features_by_zone.vulnerability_weighted_score` (#39) fait doublon avec le point 6 :
+  à aligner avec #39.
+
+**Remise en cause**
+
+Si les scores doivent être comparables entre AOI ou dans le temps (bornes fixes ou
+percentiles de référence), ou si la validation des méthodes (tâche 4) montre que les
+extrêmes faussent le classement (passer à une normalisation par percentiles).
