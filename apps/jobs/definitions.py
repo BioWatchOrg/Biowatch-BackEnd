@@ -546,7 +546,10 @@ register(
         # l'import OSM (le 5). Une archive inchangée est sautée après un simple HEAD ;
         # un type en échec est retenté le mois suivant.
         schedule="*-*-12 03:00:00 Europe/Paris",
-        # Pic mesuré ~300 Mo pour l'IDF (trois types, résolution 8), marge de 50 %.
-        memory_max="450M",
+        # Pic mesuré ~300 Mo pour l'IDF (trois types, résolution 8). Au premier run prod
+        # (21/12/2026), le cgroup a touché 450M : le cache disque des archives (137 à
+        # 233 Mo chacune) compte dans le plafond. Relevé à 700M pour garder de la marge
+        # quand les archives INPN grossissent.
+        memory_max="700M",
     )
 )

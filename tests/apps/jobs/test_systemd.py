@@ -134,7 +134,7 @@ def test_osm_monthly_import_is_scheduled_by_the_registry():
 
 def test_protected_areas_monthly_update_is_scheduled_with_its_memory_cap():
     """#37 : le 12 du mois, hors des nuits Sentinel (5 au 10) et de l'import OSM (le 5)."""
-    assert "update_protected_areas_monthly\t*-*-12 03:00:00 Europe/Paris\t450M" in (
+    assert "update_protected_areas_monthly\t*-*-12 03:00:00 Europe/Paris\t700M" in (
         timer_manifest(get_jobs()).splitlines()
     )
 
