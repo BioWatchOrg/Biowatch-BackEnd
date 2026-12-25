@@ -420,6 +420,9 @@ Formules et règles : `packages/scoring/README.md`.
   retirés et poids renormalisés ; `None` si aucun terme n'est présent.
 - `species_vulnerability(features) -> float | None` — score brut `1×NT + 2×VU + 3×EN +
   4×CR` ; `None` si un compte manque.
+- `compute_global_score(sub_indices, method="m1_weighted") -> float | None` — indice global
+  d'une zone ; `METHODS` (m1, m2, m3), `compute_all_methods(sub_indices)` pour comparer,
+  `sensitivity(sub_indices)`, `MVP_METHOD`, `GLOBAL_SCORE_VERSION`.
 - `SUB_INDICES_VERSION` — version des formules, à incrémenter dès qu'une formule, un poids
   ou une règle de valeur manquante change.
 

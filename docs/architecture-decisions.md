@@ -1033,3 +1033,35 @@ dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fo
 Si les scores doivent être comparables entre AOI ou dans le temps (bornes fixes ou
 percentiles de référence), ou si la validation des méthodes (tâche 4) montre que les
 extrêmes faussent le classement (passer à une normalisation par percentiles).
+
+---
+
+## ADR-013 — Indice global : trois méthodes pures, méthode 1 retenue pour le MVP (#43)
+
+**Statut** : actif
+
+**Contexte**
+
+La tâche demande plusieurs méthodes de combinaison des sous-indices, comparables (#45) et
+appelables par le job de scoring (#46). La « Tendance » de la méthode 3 et la méthode retenue
+ne sont pas définies.
+
+**Décision**
+
+1. Trois fonctions pures dans `packages/scoring/global_score.py`, même signature
+   `SubIndices -> float | None`, registre `METHODS` (clé = `score_method`).
+2. Méthode 1 `0.4/0.3/0.3`, méthode 2 `0.5/0.3/0.2` (pression / végétation / sensibilité),
+   méthode 3 `0.7 × m1 + 0.3 × score_dynamic` : la tendance est le sous-indice dynamique.
+3. Sensibilité = `0.7 biodiversité + 0.3 protection` (ADR-012), protection absente ignorée.
+4. Valeur manquante : poids renormalisés (`weighted_mean`), `None` si rien d'exploitable.
+5. **MVP = méthode 1** (la plus simple, énoncée en premier par la tâche), provisoire.
+
+**Limites assumées**
+
+- Poids non calibrés.
+- Protection traitée comme augmentant la sensibilité : sens à confirmer avec l'équipe.
+
+**Remise en cause**
+
+Si la validation (#45) désigne une autre méthode : changer `MVP_METHOD`.
+
