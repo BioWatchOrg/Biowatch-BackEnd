@@ -340,7 +340,7 @@ def test_job_writes_the_counts_per_zone_and_year(staged):
     z2 = rows["z2", 2020, SOURCE_VERSION]
     assert (z2.species_total_count, z2.species_cr_count, z2.species_vu_count) == (1, 1, 0)
     assert rows["z2", 2021, SOURCE_VERSION].species_vu_count == 1
-    # The weighting lives in `scoring` only (ADR-013).
+    # The weighting lives in `scoring` only (ADR-014).
     assert all(r.vulnerability_weighted_score is None for r in rows.values())
 
 

@@ -143,6 +143,27 @@ def related_bucket_ids(bucket: BucketId) -> list[BucketId]:
     return [bucket, f"{year}-b{bimester:02d}", year_id]
 
 
+def previous_year_bucket_id(bucket: BucketId) -> BucketId:
+    """
+    Return the bucket of the same format covering the same period one year earlier.
+
+        "2025-05"  -> "2024-05"
+        "2025-b03" -> "2024-b03"
+        "2025"     -> "2024"
+
+    Used to compare a period with its seasonal reference (same month or bimester of
+    the previous year), which neutralises seasonal effects such as NDVI cycles.
+    Raises UnsupportedBucketFormat on a malformed bucket.
+    """
+    format, year, index = _parse_bucket_id(bucket)
+    if format is BucketFormat.YEARLY:
+        return f"{year - 1}"
+    assert index is not None
+    if format is BucketFormat.BIMONTHLY:
+        return f"{year - 1}-b{index:02d}"
+    return f"{year - 1}-{index:02d}"
+
+
 def get_bucket_range(bucket: BucketId) -> tuple[date, date]:
     """
     Return the start and end dates of a bucket.

@@ -10,6 +10,8 @@ from core import (
     UnsupportedDateType,
     biowatch_now,
     format_bucket_id,
+    get_bucket_range,
+    previous_year_bucket_id,
     related_bucket_ids,
 )
 
@@ -238,3 +240,42 @@ def test_related_bucket_ids_rejects_malformed(bad):
 
 def test_no_arg_defaults_to_current_date():
     assert format_bucket_id() == format_bucket_id(biowatch_now())
+
+
+# --- previous_year_bucket_id -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bucket", "expected"),
+    [("2025-05", "2024-05"), ("2025-12", "2024-12"), ("2025-b03", "2024-b03"), ("2025", "2024")],
+)
+def test_previous_year_bucket_id_keeps_format(bucket, expected):
+    assert previous_year_bucket_id(bucket) == expected
+
+
+def test_previous_year_bucket_id_rejects_malformed_bucket():
+    with pytest.raises(UnsupportedBucketFormat):
+        previous_year_bucket_id("2025-13")
+
+
+# --- get_bucket_range ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bucket", "start", "end"),
+    [
+        ("2025", date(2025, 1, 1), date(2025, 12, 31)),
+        ("2025-05", date(2025, 5, 1), date(2025, 5, 31)),
+        ("2025-12", date(2025, 12, 1), date(2025, 12, 31)),
+        ("2024-b01", date(2024, 1, 1), date(2024, 2, 29)),
+        ("2025-b03", date(2025, 5, 1), date(2025, 6, 30)),
+        ("2025-b06", date(2025, 11, 1), date(2025, 12, 31)),
+    ],
+)
+def test_get_bucket_range_bounds_are_inclusive_and_stay_in_year(bucket, start, end):
+    assert get_bucket_range(bucket) == (start, end)
+
+
+def test_get_bucket_range_rejects_malformed_bucket():
+    with pytest.raises(UnsupportedBucketFormat):
+        get_bucket_range("2025-b07")

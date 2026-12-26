@@ -37,6 +37,9 @@ packages (voir CLAUDE.md, "Documentation").
 - `related_bucket_ids(bucket) -> list[BucketId]` — tous les buckets (année, bimestre, mois)
   qui couvrent la même période que `bucket`. Utile pour retrouver des features à une
   granularité différente.
+- `previous_year_bucket_id(bucket) -> BucketId` — même période un an plus tôt, même format
+  (`"2025-05"` → `"2024-05"`, `"2025-b03"` → `"2024-b03"`). Référence saisonnière du
+  scoring (perte de NDVI, dynamique).
 - `BucketFormat` (enum : `MONTHLY`, `BIMONTHLY`, `YEARLY`).
 - Exceptions : `UnsupportedBucketFormat`, `UnsupportedDateType`, `InvalidDateString`.
 
@@ -381,7 +384,7 @@ pas un calcul pur comme `scoring`). Jamais importé par `apps/api`.
 - `normalize_scientific_name(raw) -> str | None` — pure, sans I/O. Réduit un nom scientifique à
   son binôme en minuscules (`"Parus major Linnaeus, 1758"` → `"parus major"`) : clé de jointure
   GBIF ↔ IUCN. `None` si le nom n'est pas au niveau espèce (genre, famille, `Parus sp.`). Une
-  sous-espèce donne son espèce (ADR-013).
+  sous-espèce donne son espèce (ADR-014).
 
 ### `species.features_by_zone` (job, pas une fonction pure — accède à la DB)
 - `compute_species_features_by_zone(aoi_label, period_years=None, iucn_version=None, engine=None)
@@ -392,7 +395,7 @@ pas un calcul pur comme `scoring`). Jamais importé par `apps/api`.
   `computed` / `skipped` / `failed` / `running`. Lève `SpeciesFeaturesError` avant tout run si
   une table d'entrée est vide. `vulnerability_weighted_score` reste `NULL`. Lecture de la
   table : une seule `source_version` par (AOI, année), la plus récente par `computed_at`,
-  puis toutes ses lignes (ADR-013).
+  puis toutes ses lignes (ADR-014).
 - `aggregate_species_by_zone(pairs, categories) -> (counts, MatchStats)` — pure : paires
   `(zone_id, nom GBIF)` d'une année → comptes par zone + statistiques de rapprochement
   (`match_rate`, espèces non rapprochées).
@@ -420,6 +423,33 @@ Calcul pur (sans base ni réseau, même règle que `sentinel`) des aires protég
 
 ---
 
+## packages/scoring
+
+Calcul pur des sous-indices (sans base ni réseau, ADR-012). Le job de scoring lit les
+features via `clients`, appelle ces fonctions, puis écrit dans `stress_score_by_zone`.
+Formules et règles : `packages/scoring/README.md`.
+
+- `compute_sub_indices(zones, *, osm, satellite, satellite_reference, species,
+  protection=None) -> SubIndicesBatch` — point d'entrée : tous les sous-indices d'un lot
+  (une AOI × un bucket). `by_zone` donne un `SubIndices` par zone (champs = colonnes
+  `score_*` de `stress_score_by_zone`), `bounds` les bornes de normalisation utilisées.
+- `human_pressure(...)`, `vegetation(...)`, `biodiversity(...)`, `dynamic(...)
+  -> SubIndexResult` — un sous-indice sur le lot (scores par zone + bornes par indicateur).
+- `normalize_all(values) -> (normalisées, Bounds | None)` — min-max d'un indicateur sur le
+  lot. Briques : `compute_bounds(values)`, `normalize(value, bounds)`. Une valeur
+  manquante reste `None`, jamais 0 ; un lot constant donne 0.
+- `weighted_mean(terms) -> float | None` — moyenne de `(poids, valeur)`, termes `None`
+  retirés et poids renormalisés ; `None` si aucun terme n'est présent.
+- `species_vulnerability(features) -> float | None` — score brut `1×NT + 2×VU + 3×EN +
+  4×CR` ; `None` si un compte manque.
+- `compute_global_score(sub_indices, method="m1_weighted") -> float | None` — indice global
+  d'une zone ; `METHODS` (m1, m2, m3), `compute_all_methods(sub_indices)` pour comparer,
+  `sensitivity(sub_indices)`, `MVP_METHOD`, `GLOBAL_SCORE_VERSION`.
+- `SUB_INDICES_VERSION` — version des formules, à incrémenter dès qu'une formule, un poids
+  ou une règle de valeur manquante change.
+
+---
+
 ## Scaffolding jobs (`apps/jobs`)
 
 Pas des fonctions à appeler, mais le pattern pour brancher un nouveau job en CLI sans toucher
@@ -443,6 +473,6 @@ pays).
 
 ## Pas encore de fonctions communes
 
-`packages/scoring`, `packages/ml`, `apps/api` sont encore des packages stubs (seul un
+`packages/ml`, `apps/api` sont encore des packages stubs (seul un
 `__init__.py` vide) au moment de la rédaction de ce fichier — rien à réutiliser depuis eux
 pour l'instant.
