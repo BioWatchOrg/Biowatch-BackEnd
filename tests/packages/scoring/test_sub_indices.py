@@ -237,6 +237,26 @@ def test_dynamic_only_noise_in_batch_scores_zero():
     assert dynamic(current, reference).scores["noise"] == 0.0
 
 
+def test_dynamic_single_variation_just_above_min_delta_gets_top_rank():
+    current, reference = _stable_zones(MIN_BATCH_SIZE)
+    current["slight_drop"] = SatelliteFeatures(ndvi=0.64, ndbi=-0.3)
+    reference["slight_drop"] = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)
+    result = dynamic(current, reference)
+    # Above MIN_DELTA the move is a signal, not noise: its NDVI decline takes the top rank
+    # (1.0, weighted 0.5) even though it is only 0.06. No NDBI increase in the batch → 0.
+    assert result.bounds["ndvi_decline"] == Bounds(min=0.0, max=pytest.approx(0.06))
+    assert result.scores["slight_drop"] == pytest.approx(0.5)
+    assert result.scores["stable0"] == 0.0
+
+
+def test_human_pressure_near_constant_ndbi_is_not_thresholded():
+    sat = {"a": SatelliteFeatures(ndbi=0.10), "b": SatelliteFeatures(ndbi=0.11)}
+    result = human_pressure({}, sat)
+    # MIN_DELTA only applies to variations: a level spreads over [0, 1] by min-max.
+    assert result.scores["a"] == 0.0
+    assert result.scores["b"] == 1.0
+
+
 def test_dynamic_nan_reference_is_missing_not_zero():
     current, reference = _stable_zones(MIN_BATCH_SIZE)
     current["z"] = SatelliteFeatures(ndvi=0.7, ndbi=-0.3)

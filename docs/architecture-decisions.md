@@ -1023,8 +1023,14 @@ dynamique (`w1`, `w2` non chiffrés). Il faut les trancher avant de figer les fo
   extrêmes).
 - Dynamique : si toutes les zones du lot se dégradent de la même façon, le lot est constant et
   chacune vaut 0. Le score classe les zones entre elles, il ne mesure pas une dégradation
-  absolue. `MIN_DELTA` et `MIN_BATCH_SIZE` sont des valeurs initiales, à recaler avec la
+  absolue. Une seule zone avec une variation juste au-dessus de `MIN_DELTA` (0,06, les
+  autres à 0) prend le rang maximum : au-dessus du seuil, la variation est un signal, pas du
+  bruit. `MIN_DELTA` et `MIN_BATCH_SIZE` sont des valeurs initiales, à recaler avec la
   validation des méthodes (tâche 4).
+- `MIN_DELTA` ne s'applique qu'aux variations (dynamique, perte de NDVI) et à
+  l'homogénéité de l'état de végétation. Les niveaux (NDBI de la pression humaine,
+  biodiversité, OSM) passent par le min-max simple : un lot quasi constant (écart de 0,01)
+  s'étale quand même sur [0, 1].
 - `species_features_by_zone.vulnerability_weighted_score` (#39) fait doublon avec le point 6 :
   à aligner avec #39.
 
