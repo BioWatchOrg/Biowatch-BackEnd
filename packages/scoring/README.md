@@ -53,3 +53,19 @@ lot homogène (étendue du NDVI < `MIN_DELTA`).
   menacée a des comptes à 0 et obtient 0.
 
 `SUB_INDICES_VERSION` est à incrémenter à chaque changement de formule, de poids ou de règle.
+
+## Indice global
+
+`compute_global_score(sub_indices, method)` combine les `SubIndices` d'une zone en un score
+dans [0, 1] (`compute_all_methods` renvoie les trois, pour la validation #45). `METHODS`
+liste les méthodes ; `GLOBAL_SCORE_VERSION` est à incrémenter à chaque changement.
+
+| Méthode | Formule |
+| --- | --- |
+| `m1_weighted` (**MVP**) | `0.4 pression + 0.3 végétation + 0.3 sensibilité` |
+| `m2_weighted` | `0.5 pression + 0.3 végétation + 0.2 sensibilité` |
+| `m3_temporal` | `0.7 × m1 + 0.3 × dynamique` |
+
+`sensibilité = 0.7 biodiversité + 0.3 protection`. Un sous-indice `None` est retiré et les
+poids renormalisés ; tous absents : `None`. La méthode 3 est `None` sans score actuel.
+La méthode 1 est retenue pour le MVP faute de validation : à confirmer avec #45 (ADR-013).

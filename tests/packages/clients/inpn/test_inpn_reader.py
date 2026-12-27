@@ -217,6 +217,29 @@ def test_layer_in_another_projection_is_rejected(tmp_path, work_dir):
         read_znieff1_sites(archive, work_dir, BBOX)
 
 
+def test_layer_with_an_unreadable_projection_is_rejected(tmp_path, work_dir, monkeypatch):
+    """Un CRS que pyproj ne sait pas lire est traité comme une projection inattendue."""
+    src = tmp_path / "src"
+    src.mkdir()
+    _write_layer(src / "ZNIEFF1_G2.shp", [INSIDE], {"ID_MNHN": ["1"]})
+    archive = _zip(
+        tmp_path / "ZNIEFF.zip",
+        {
+            "ZNIEFF/REF_ZNIEFF.csv": REF_ZNIEFF_CSV.encode(),
+            **_shapefile_members(src, "ZNIEFF1_G2", ""),
+        },
+    )
+    real_read = pyogrio.raw.read
+
+    def read_with_unreadable_crs(*args, **kwargs):
+        meta, *rest = real_read(*args, **kwargs)
+        return ({**meta, "crs": "pas un CRS"}, *rest)
+
+    monkeypatch.setattr(pyogrio.raw, "read", read_with_unreadable_crs)
+    with pytest.raises(InpnError, match="Projection inattendue"):
+        read_znieff1_sites(archive, work_dir, BBOX)
+
+
 def test_renamed_column_is_reported(tmp_path, work_dir):
     src = tmp_path / "src"
     src.mkdir()

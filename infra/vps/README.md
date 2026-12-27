@@ -689,7 +689,7 @@ l'archive est téléchargée sous `/var/lib/biowatch/jobs` (~590 Mo pour les tro
 lue puis supprimée ; compter quelques minutes. Un type `failed` ou `partial` fait sortir
 l'unité en échec (code ≠ 0) et il est retenté au run suivant, ou à la main.
 
-Garde-fous : `memory_max="450M"` déclaré sur le job (pic mesuré ~300 Mo pour l'IDF), plus les
+Garde-fous : `memory_max="700M"` déclaré sur le job (pic mesuré ~300 Mo pour l'IDF, plus le cache disque des archives, qui compte dans le plafond), plus les
 limites communes de `biowatch-job@.service`. Si une nouvelle édition ferait fermer plus de
 20 % des zones ouvertes d'un type (à partir de 10 fermetures), ce type échoue **sans rien
 écrire** (`TooManyClosuresError`, event `protected_areas.type_failed`) : archive tronquée ou
@@ -712,7 +712,7 @@ d'environnement et le même bac à sable que les jobs planifiés :
 sudo systemd-run --wait --collect --unit=biowatch-protected-areas-manual \
   -p User=biowatch-jobs -p Group=biowatch-jobs \
   -p EnvironmentFile=/etc/biowatch/jobs.env -p EnvironmentFile=/etc/biowatch/db-jobs.env \
-  -p WorkingDirectory=/opt/biowatch/app -p MemoryMax=450M \
+  -p WorkingDirectory=/opt/biowatch/app -p MemoryMax=700M \
   -p ProtectSystem=strict -p ReadWritePaths=/var/lib/biowatch/jobs \
   /opt/biowatch/app/.venv/bin/biowatch-jobs --env prod update_protected_areas \
     --aoi idf --type reserve --max_closed_share 1

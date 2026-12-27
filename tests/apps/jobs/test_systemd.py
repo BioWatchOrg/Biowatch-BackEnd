@@ -134,7 +134,7 @@ def test_osm_monthly_import_is_scheduled_by_the_registry():
 
 def test_protected_areas_monthly_update_is_scheduled_with_its_memory_cap():
     """#37 : le 12 du mois, hors des nuits Sentinel (5 au 10) et de l'import OSM (le 5)."""
-    assert "update_protected_areas_monthly\t*-*-12 03:00:00 Europe/Paris\t450M" in (
+    assert "update_protected_areas_monthly\t*-*-12 03:00:00 Europe/Paris\t700M" in (
         timer_manifest(get_jobs()).splitlines()
     )
 
@@ -146,9 +146,9 @@ def test_osm_compute_features_runs_every_night():
     )
 
 
-def test_gbif_occurrences_run_once_a_year_in_december():
+def test_gbif_occurrences_run_once_a_year_in_december_with_their_measured_memory_cap():
     """Cadence annuelle (ADR-003) : nuits du 1er au 7 décembre, les suivantes en retry."""
-    assert "update_gbif_occurrences_annual\t*-12-01..07 02:00:00 Europe/Paris\t-" in (
+    assert "update_gbif_occurrences_annual\t*-12-01..07 02:00:00 Europe/Paris\t1G" in (
         timer_manifest(get_jobs()).splitlines()
     )
 

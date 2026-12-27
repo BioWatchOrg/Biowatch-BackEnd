@@ -12,9 +12,16 @@ from geo import H3Cell
 
 
 # Écart absolu de NDVI / NDBI en dessous duquel une différence est du bruit (capteur,
-# nuages résiduels) : une variation plus petite compte 0, et un lot dont l'étendue est plus
-# petite est traité comme constant. Sans ce seuil, le min-max donnerait le rang maximum à un
-# écart de 0,01.
+# nuages résiduels). Sans ce seuil, le min-max donnerait le rang maximum à un écart de 0,01.
+# Il ne s'applique qu'aux variations et au NDVI, là où l'unité est celle d'un indice
+# spectral : `normalize()` ne l'utilise pas (biodiversité et OSM ont d'autres unités).
+# - dynamique et perte de NDVI : une variation plus petite compte 0. Une variation au-dessus
+#   du seuil est un vrai signal et garde son rang, même si c'est la seule du lot (elle vaut
+#   alors 1) ;
+# - état de végétation : un lot dont l'étendue du NDVI est plus petite est homogène, l'état
+#   vaut `None`.
+# Les niveaux (NDBI de la pression humaine) ne passent pas par ce seuil : seul un lot
+# strictement constant vaut 0.
 MIN_DELTA = 0.05
 
 
