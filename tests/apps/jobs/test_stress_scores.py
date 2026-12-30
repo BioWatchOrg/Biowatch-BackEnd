@@ -232,6 +232,14 @@ def test_an_explicit_incomplete_year_is_refused_before_any_run(seeded):
     assert _runs(seeded) == []
 
 
+def test_a_single_year_with_a_missing_source_is_refused_before_any_run(seeded):
+    with get_sessionmaker(seeded)() as s:
+        inputs = job.resolve_year(s, "idf", 8, 2024)
+    with pytest.raises(StressScoreError, match=r"2024 .*\(satellite_reference\)"):
+        job.compute_stress_scores_for_year("idf", 2024, inputs, engine=seeded)
+    assert _runs(seeded) == []
+
+
 def test_nothing_to_compute_is_an_error(engine):
     with pytest.raises(StressScoreError, match="aucun mois de mai"):
         compute_stress_scores("idf", engine=engine)
