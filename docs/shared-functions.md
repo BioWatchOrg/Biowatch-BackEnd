@@ -230,7 +230,8 @@ images sont des COG : on ne télécharge que les blocs de pixels lus.
   baseline de chaque date (`baselines`, pour l'offset de réflectance) et `windows()`.
 - `read_block(stack, window, io_threads=16) -> dict[rôle, ndarray (date, y, x)]` —
   télécharge un bloc : DN bruts `green`/`red`/`nir`/`swir` (uint16, 0 = nodata) et `scl`
-  (uint8). Les URL sont signées à la lecture, jamais à l'avance.
+  (uint8). Les URL sont signées à l'ouverture, puis re-signées avant chaque nouvelle tentative
+  après un échec (jeton expiré).
 - `Scene` (dataclass : `scene_id`, `tile`, `acquired_at`, `baseline`, `epsg`,
   `cloud_cover`, `footprint`), `PlanetaryComputerError` (recherche ou lecture en échec,
   métadonnées inattendues).

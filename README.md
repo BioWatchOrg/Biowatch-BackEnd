@@ -187,6 +187,20 @@ n'ont pas la même « plus récente ».
 Si une nouvelle édition ferait disparaître plus de 20 % des zones d'un type, le run échoue
 sans rien écrire (archive tronquée ?). Si la baisse est réelle : `--max_closed_share 1`.
 
+### Scores de stress écologique
+Lit les features OSM, satellite et espèces, applique `packages/scoring`, puis écrit
+`stress_score_by_zone` : une ligne par zone, année (`bucket_id` = `YYYY`) et méthode, avec le
+score global et les sous-indices, dans [0, 1]. Détails : ADR-015.
+```bash
+uv run biowatch-jobs compute_stress_scores --aoi idf               # toutes les années complètes
+uv run biowatch-jobs compute_stress_scores --aoi idf --year 2025   # une seule
+```
+Une année est complète quand elle a OSM, le satellite de mai, celui de mai de l'année
+précédente et les espèces, et qu'OSM et le satellite couvrent au moins 95 % des zones. Relancer la commande ne refait que les années dont une source ou une
+formule a changé. Les sources lues et les bornes de normalisation sont dans
+`job_runs.output_ref`. Ordre de grandeur (IDF, données simulées, Mac) : 8 s par année.
+En prod, `compute_stress_scores_monthly` tourne le 20 de chaque mois.
+
 ### Backfill Sentinel-2 (historique)
 Une année = son mois de mai : `--from 2016 --to 2026` extrait 11 mois de mai. Une année dont le
 mois de mai n'est pas terminé est refusée. Pour tous les mois d'une plage, donner des bornes

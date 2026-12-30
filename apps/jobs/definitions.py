@@ -19,6 +19,7 @@ from clients import DEFAULT_IO_THREADS, init_db
 from core import load_aoi, resolve_env
 from geo import generate_h3_grid
 from protected_areas import DEFAULT_MAX_CLOSED_SHARE, PROTECTED_AREA_TYPES
+from scoring import METHODS, MVP_METHOD
 from species import (
     SpeciesFeaturesError,
     compute_species_features_by_zone,
@@ -29,6 +30,7 @@ from jobs.exit_codes import EXIT_ALREADY_RUNNING
 from jobs.pipelines import update_iucn_taxonomy, update_protected_areas
 from jobs.pipelines.osm_features import osm_compute_features_pending
 from jobs.pipelines.osm_import import osm_import_scheduled, osm_import_snapshot
+from jobs.pipelines.stress_scores import StressScoreError, compute_stress_scores
 from jobs.registry import Job, register
 from jobs.sentinel import (
     EXTRACTION_PIPELINE_VERSION,
@@ -637,5 +639,85 @@ register(
         # 233 Mo chacune) compte dans le plafond. Relevé à 700M pour garder de la marge
         # quand les archives INPN grossissent.
         memory_max="700M",
+    )
+)
+
+
+def _run_compute_stress_scores(args: Namespace) -> None:
+    try:
+        report = compute_stress_scores(
+            aoi_label=args.aoi,
+            years=None if args.year is None else [args.year],
+            method=args.method,
+        )
+    except StressScoreError as e:
+        # Données d'entrée manquantes : erreur attendue, pas un bug.
+        raise SystemExit(f"compute_stress_scores : {e}") from e
+    if report.failed:
+        # Code de sortie != 0 : visible par systemd / le shell. Relancer la même
+        # commande ne refait que ces années (les autres sont déjà en success).
+        raise SystemExit(
+            f"compute_stress_scores : années en échec, à relancer : "
+            f"{', '.join(map(str, report.failed))} ; "
+            f"en cours ailleurs : {', '.join(map(str, report.running)) or 'aucune'}"
+        )
+    if report.running:
+        # Rien en échec : même code que les autres jobs (75), ignoré par systemd.
+        raise SystemExit(EXIT_ALREADY_RUNNING)
+
+
+def _configure_compute_stress_scores(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--aoi",
+        required=True,
+        help="Label de l'AOI (voir packages/core/aoi/aoi_registry.json).",
+    )
+    parser.add_argument(
+        "--year",
+        type=int,
+        default=None,
+        help="Ne calculer que cette année (YYYY). Par défaut : toutes les années qui ont "
+        "toutes leurs données.",
+    )
+    parser.add_argument(
+        "--method",
+        choices=sorted(METHODS),
+        default=MVP_METHOD,
+        help=f"Méthode du score global, écrite dans score_method (défaut : {MVP_METHOD}).",
+    )
+
+
+register(
+    Job(
+        name="compute_stress_scores",
+        help="Calcule les scores de stress écologique par zone et par année (stress_score_by_zone).",
+        run=_run_compute_stress_scores,
+        configure=_configure_compute_stress_scores,
+        # Lancé à la main (une AOI, une année au choix). Le run planifié est
+        # compute_stress_scores_monthly, ci-dessous.
+        schedule=None,
+    )
+)
+
+
+# AOI du run planifié : choix produit, pas un défaut technique.
+STRESS_SCORES_AOI = "idf"
+
+
+def _run_compute_stress_scores_monthly(args: Namespace) -> None:
+    # Un job planifié est lancé sans argument : ses paramètres sont fixés ici.
+    _run_compute_stress_scores(Namespace(aoi=STRESS_SCORES_AOI, year=None, method=MVP_METHOD))
+
+
+register(
+    Job(
+        name="compute_stress_scores_monthly",
+        help="Run planifié : compute_stress_scores sur l'AOI idf, toutes les années complètes.",
+        run=_run_compute_stress_scores_monthly,
+        # ADR-015 : le score est annuel, mais ses sources arrivent à des dates différentes
+        # (OSM en janvier, satellite en juin, espèces en décembre). Le 20 de chaque mois, on
+        # calcule les années devenues complètes et celles dont une source a changé ; les
+        # autres sont sautées par l'idempotence.
+        schedule="*-*-20 03:00:00 Europe/Paris",
     )
 )
