@@ -145,10 +145,10 @@ section "deploy SHA1"
 deploy "$SHA1" >/tmp/d1.log 2>&1 || { cat /tmp/d1.log; die "deploy SHA1"; }
 check "SHA1 actif" active "$SHA1"
 check "marqueur .env.prod posé" test -f /opt/biowatch/app/.env.prod
-check "timer Sentinel mensuel" grep -q "OnCalendar=\*-\*-05..10 01:30:00 Europe/Paris" \
-  "${UNITS}/biowatch-job@extract_sentinel_monthly.timer"
+check "timer Sentinel annuel" grep -q "OnCalendar=\*-06-05..10 01:30:00 Europe/Paris" \
+  "${UNITS}/biowatch-job@extract_sentinel_annual.timer"
 check "plafond mémoire Sentinel" grep -q "MemoryMax=2200M" \
-  "${UNITS}/biowatch-job@extract_sentinel_monthly.service.d/biowatch-limits.conf"
+  "${UNITS}/biowatch-job@extract_sentinel_annual.service.d/biowatch-limits.conf"
 
 section "Le code déployé tourne sous biowatch-jobs"
 set +e

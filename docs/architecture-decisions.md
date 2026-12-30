@@ -480,6 +480,26 @@ Un spike (2026-10-23, script jetable non versionné) a mesuré la faisabilité s
 - Si CREODIAS accorde un débit suffisant, le client Sentinel Hub (`packages/clients/sentinel_hub/`)
   peut redevenir une option, mais sur une série entière, pas mélangée à celle-ci.
 
+**Update 2026-12-30 — retour à une cadence annuelle, sur le mois de mai**
+
+Le score est annuel et utilise le satellite de mai. L'extraction suit la même cadence, ce qui
+remplace la « cadence mensuelle » de la décision ci-dessus :
+
+- Job planifié : `extract_sentinel_annual`, nuits du 5 au 10 juin, pour le dernier mois de mai
+  terminé. Il remplace `extract_sentinel_monthly`.
+- Backfill : `--from 2016 --to 2026` prend le mois de mai de chaque année. Les bornes `YYYY-MM`
+  restent possibles.
+- `bucket_id` reste `"YYYY-MM"` (`"2025-05"`) : la ligne dit quel mois a été mesuré, et les
+  données déjà en base restent valables. `source_version` ne change pas, le calcul est le même.
+
+Pourquoi : une seule période par an, plus simple à rejouer et comparable d'une année à l'autre.
+Mai est gardé pour les raisons d'ADR-003 (moins de nuages qu'en hiver, végétation active sans
+stress hydrique d'été). Le quota n'entre plus en compte.
+
+Limites assumées : les autres mois ne sont plus collectés automatiquement (ils restent
+récupérables par backfill), et un score mensuel ou une alerte en cours d'année demanderait de
+revenir à la cadence mensuelle.
+
 ---
 
 ## ADR-005 — Garde-fous dev / prod : marqueur `.env.prod` et suffixe `_<env>` du nom de base
@@ -554,7 +574,7 @@ travers un tunnel SSH :
    de `biowatch_jobs` (sur le VPS : `sudo cat /etc/biowatch/db-jobs.env`) et
    `POSTGRES_HOST=127.0.0.1`, `POSTGRES_PORT=15432`.
 3. Lancer avec `--env prod` (le défaut `dev` refuse une base `*_prod`) :
-   `caffeinate -i uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --from 2016-01 --to <mois>`.
+   `caffeinate -i uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --from 2016 --to <année>`.
 4. **Supprimer `.env.prod` dès la fin**, même en cas d'échec — la procédure du README le fait
    avec un `trap`.
 
