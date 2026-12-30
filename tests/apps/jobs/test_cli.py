@@ -810,6 +810,19 @@ def test_backfill_sentinel_exits_non_zero_with_retry_command(monkeypatch):
     assert "--months 2016-02,2019-07" in message
 
 
+def test_backfill_sentinel_retry_command_keeps_the_env(monkeypatch):
+    """Régression #119 : copiée après un backfill prod, la commande doit viser prod."""
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport(partial=["2026-06"]))
+    args = build_parser().parse_args(
+        ["--env", "prod", "backfill_sentinel", "--aoi", "idf", "--months", "2026-06"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert "biowatch-jobs --env prod backfill_sentinel" in str(exc.value)
+
+
 def test_update_protected_areas_defaults_to_every_type_and_the_aoi_resolution():
     args = build_parser().parse_args(["update_protected_areas", "--aoi", "idf"])
     assert args.type is None

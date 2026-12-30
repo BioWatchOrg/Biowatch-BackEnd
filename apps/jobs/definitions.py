@@ -16,7 +16,7 @@ import logging
 from argparse import ArgumentParser, Namespace
 
 from clients import DEFAULT_IO_THREADS, init_db
-from core import load_aoi
+from core import load_aoi, resolve_env
 from geo import generate_h3_grid
 from protected_areas import DEFAULT_MAX_CLOSED_SHARE, PROTECTED_AREA_TYPES
 from species import (
@@ -332,7 +332,8 @@ def _run_backfill_sentinel(args: Namespace) -> None:
             f"(échec : {', '.join(report.failed) or 'aucun'} ; "
             f"incomplets : {', '.join(report.partial) or 'aucun'} ; "
             f"en cours ailleurs : {', '.join(report.running) or 'aucun'}).\n"
-            f"Pour ne relancer que ceux-là : uv run biowatch-jobs backfill_sentinel "
+            f"Pour ne relancer que ceux-là : uv run biowatch-jobs --env {resolve_env(args.env)} "
+            f"backfill_sentinel "
             f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(broken)}"
         )
     if report.running:
