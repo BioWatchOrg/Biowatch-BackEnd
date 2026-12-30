@@ -555,6 +555,21 @@ sudo systemd-run --wait --collect --unit=biowatch-job-manual \
   /opt/biowatch/app/.venv/bin/biowatch-jobs --env prod generate_h3_grid --aoi idf
 ```
 
+**Ne jamais lancer `biowatch-jobs` en root**, même pour un `--help` : Python écrirait
+des `__pycache__` appartenant à `root` dans `/opt/biowatch`, et le déploiement suivant
+échouerait (`chgrp: Operation not permitted`, constaté le 2026-12-30). Passer par le
+compte des jobs, qui n'a pas le droit d'y écrire :
+
+```bash
+sudo -u biowatch-jobs /opt/biowatch/app/.venv/bin/biowatch-jobs --help
+```
+
+Réparer si c'est arrivé, puis relancer le déploiement :
+
+```bash
+sudo find /opt/biowatch -xdev -path '*__pycache__*' -user root -exec chown -h deploy:biowatch {} +
+```
+
 ### Tester sans VPS
 
 `infra/vps/tests/e2e-deploy.sh` rejoue toute la chaîne dans un Ubuntu 26.04

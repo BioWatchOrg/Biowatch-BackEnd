@@ -53,7 +53,7 @@ def search_scenes(
     """Scènes Sentinel-2 L2A qui touchent `bbox` entre `start` et `end` (inclus).
 
     `bbox` = (min_lon, min_lat, max_lon, max_lat) en WGS84. Les URL des images
-    ne sont pas signées ici : elles le sont juste avant lecture (`open_tile`),
+    ne sont pas signées ici : elles le sont à l'ouverture de la tuile (`open_tile`),
     pour qu'un jeton ne puisse pas expirer entre la recherche et la lecture.
     Passer `client` pour réutiliser une connexion (ou en test).
     """

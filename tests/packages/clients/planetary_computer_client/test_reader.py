@@ -135,7 +135,7 @@ def test_read_block_values_and_types(scenes, region):
     assert np.all(block["scl"][:, 2:-2, 2:-2] == 4)
 
 
-def test_urls_are_signed_at_read_time(scenes, region):
+def test_urls_are_signed_when_the_tile_is_opened(scenes, region):
     signed = []
 
     def sign(url):
@@ -143,8 +143,10 @@ def test_urls_are_signed_at_read_time(scenes, region):
         return url
 
     stack = open_tile(scenes, region, chunk_px=16, sign_url=sign)
-    read_block(stack, stack.windows()[0], io_threads=1)
     assert len(signed) >= len(BANDS)
+    n_signed = len(signed)
+    read_block(stack, stack.windows()[0], io_threads=1)
+    assert len(signed) == n_signed  # lecture réussie : aucune nouvelle signature
     assert all(url.endswith(".tif") for url in signed)
 
 
@@ -209,3 +211,51 @@ def test_read_block_recovers_from_a_transient_failure(scenes, region, tmp_path, 
     block = read_block(stack, stack.windows()[0], io_threads=1, sleep=sleeps.append)
     assert len(calls) == 2 and sleeps == [10]
     assert np.all(block["red"][:, 2:-2, 2:-2][0] == 1000)
+
+
+def test_token_expiring_while_reading_a_tile_is_renewed(scenes, region, tmp_path):
+    """Régression (#119) : le jeton signé à l'ouverture expirait en cours de tuile, les
+    nouvelles tentatives gardaient les mêmes URL et tout le reste de la tuile échouait."""
+    token = ["a"]
+
+    def sign(url):
+        # L'URL signée passe par un lien nommé d'après le jeton ; le supprimer = l'expirer.
+        link = tmp_path / f"token-{token[0]}"
+        if not link.is_symlink():
+            link.symlink_to(tmp_path, target_is_directory=True)
+        return url.replace(str(tmp_path), str(link))
+
+    stack = open_tile(scenes, region, chunk_px=16, sign_url=sign)
+    first, second, third = stack.windows()[:3]
+    sleeps = []
+    read_block(stack, first, io_threads=1, sleep=sleeps.append)
+    assert sleeps == []
+
+    (tmp_path / "token-a").unlink()
+    token[0] = "b"
+    block = read_block(stack, second, io_threads=1, sleep=sleeps.append)
+    assert np.all(block["red"][:, 2:-2, 2:-2][0] == 1000)
+    assert sleeps == [10]  # une seule nouvelle tentative
+
+    read_block(stack, third, io_threads=1, sleep=sleeps.append)
+    assert sleeps == [10]  # les blocs suivants gardent le nouveau jeton
+
+
+def test_failure_to_renew_the_token_is_retried(scenes, region, monkeypatch):
+    """Le renouvellement passe par le réseau : son échec compte comme une tentative."""
+    import clients.planetary_computer_client.reader as reader
+
+    stack = open_tile(scenes, region, chunk_px=16, sign_url=_no_sign)
+
+    def unavailable():
+        raise OSError("token service unavailable")
+
+    def expired(*args):
+        raise rasterio.errors.RasterioIOError("HTTP response code: 403")
+
+    monkeypatch.setattr(reader, "_compute_block", expired)
+    stack.load = unavailable
+    sleeps = []
+    with pytest.raises(PlanetaryComputerError, match="after 3 attempts: token service"):
+        read_block(stack, stack.windows()[0], io_threads=1, sleep=sleeps.append)
+    assert sleeps == [10, 30]
