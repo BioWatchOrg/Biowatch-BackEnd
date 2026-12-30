@@ -170,3 +170,9 @@ def test_every_registered_schedule_is_a_valid_systemd_calendar():
             ["systemd-analyze", "calendar", job.schedule], capture_output=True, text=True
         )
         assert result.returncode == 0, f"{job.name}: {result.stderr.strip()}"
+
+
+def test_stress_scores_run_is_scheduled_by_the_registry():
+    assert "compute_stress_scores_monthly\t*-*-20 03:00:00 Europe/Paris\t-" in (
+        timer_manifest(get_jobs()).splitlines()
+    )

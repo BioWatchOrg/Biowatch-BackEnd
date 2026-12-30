@@ -762,6 +762,22 @@ journalctl -u biowatch-job@osm_compute_features -e       # logs JSON du dernier 
 Prérequis : la grille H3 de l'AOI dans `zones_hex` (`generate_h3_grid`), sinon le run échoue
 et garde le schéma.
 
+## Calcul des scores (#46, ADR-015)
+
+Planifié par le registre : `compute_stress_scores_monthly`, **le 20 de chaque mois à 03:00,
+heure de Paris**, sur l'AOI `idf`. Le score est annuel : la plupart des runs ne font rien, le
+passage mensuel sert à calculer une année dès qu'elle est complète et à refaire celles dont une
+source a changé. Une année incomplète est signalée dans les logs
+(`stress_scores.incomplete_years`), ce n'est pas un échec.
+
+Les espèces viennent de `compute_species_features_by_zone`, qui n'a **pas de timer** : sans ce
+lancement à la main après le run GBIF de décembre, l'année n'est jamais complète.
+
+```bash
+sudo systemctl start biowatch-job@compute_stress_scores_monthly   # lancer tout de suite
+journalctl -u biowatch-job@compute_stress_scores_monthly -e       # logs JSON du dernier run
+```
+
 ## Portée
 
 Ces scripts traitent #22, #28, #25, #26 (hors exposition) et #27. `AllowGroups` (posé

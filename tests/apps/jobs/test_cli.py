@@ -29,6 +29,7 @@ REQUIRED_ARGS = {
     "backfill_sentinel": ["--aoi", "paris", "--months", "2016-01"],
     "osm_import_snapshot": ["--aoi", "idf", "--bucket", "2016"],
     "update_protected_areas": ["--aoi", "idf"],
+    "compute_stress_scores": ["--aoi", "idf"],
 }
 
 
@@ -1042,3 +1043,63 @@ def test_already_running_exits_75_and_logs_a_warning(monkeypatch, project_root, 
         e for e in _json_events(capsys.readouterr().out) if e["event"] == "cli.already_running"
     ]
     assert [(e["level"], e["context"]["idempotency_key"]) for e in events] == [("WARNING", "k1")]
+
+
+def _fake_stress_scores(monkeypatch, report):
+    import jobs.definitions as definitions
+
+    calls = []
+    monkeypatch.setattr(
+        definitions, "compute_stress_scores", lambda **kw: calls.append(kw) or report
+    )
+    return calls
+
+
+def test_compute_stress_scores_dispatches_its_options(monkeypatch):
+    from jobs.pipelines.stress_scores import StressScoresReport
+
+    calls = _fake_stress_scores(monkeypatch, StressScoresReport(incomplete={2016: ["species"]}))
+    for argv in (
+        ["compute_stress_scores", "--aoi", "idf"],
+        ["compute_stress_scores", "--aoi", "idf", "--year", "2025", "--method", "m2_weighted"],
+        ["compute_stress_scores_monthly"],
+    ):
+        args = build_parser().parse_args(argv)
+        args._run(args)  # une année incomplète n'est pas un échec
+    assert calls == [
+        {"aoi_label": "idf", "years": None, "method": "m1_weighted"},
+        {"aoi_label": "idf", "years": [2025], "method": "m2_weighted"},
+        {"aoi_label": "idf", "years": None, "method": "m1_weighted"},
+    ]
+
+
+def test_compute_stress_scores_exits_1_when_a_year_failed(monkeypatch):
+    from jobs.pipelines.stress_scores import StressScoresReport
+
+    _fake_stress_scores(monkeypatch, StressScoresReport(failed=[2019], running=[2020]))
+    args = build_parser().parse_args(["compute_stress_scores", "--aoi", "idf"])
+    with pytest.raises(SystemExit, match="2019 ; en cours ailleurs : 2020"):
+        args._run(args)
+
+
+def test_compute_stress_scores_exits_75_when_years_only_run_elsewhere(monkeypatch):
+    from jobs.pipelines.stress_scores import StressScoresReport
+
+    _fake_stress_scores(monkeypatch, StressScoresReport(running=[2020]))
+    args = build_parser().parse_args(["compute_stress_scores", "--aoi", "idf"])
+    with pytest.raises(SystemExit) as exc:
+        args._run(args)
+    assert exc.value.code == 75
+
+
+def test_compute_stress_scores_exits_without_traceback_on_a_missing_input(monkeypatch):
+    import jobs.definitions as definitions
+    from jobs.pipelines.stress_scores import StressScoreError
+
+    def missing(**kwargs):
+        raise StressScoreError("2016 sans species")
+
+    monkeypatch.setattr(definitions, "compute_stress_scores", missing)
+    args = build_parser().parse_args(["compute_stress_scores", "--aoi", "idf", "--year", "2016"])
+    with pytest.raises(SystemExit, match="2016 sans species"):
+        args._run(args)
