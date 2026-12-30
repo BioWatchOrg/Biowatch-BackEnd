@@ -45,7 +45,7 @@ class Job:
       systemd (`"*-*-* 02:30:00 Europe/Paris"` = nocturne, `"*-01-15 03:00:00
       Europe/Paris"` = annuelle). `None` = pas de planification (job lancé à la
       main). Un job planifié est lancé SANS argument : s'il en a besoin, lui
-      donner des défauts ou exposer un job dédié (ex. `extract_sentinel_monthly`).
+      donner des défauts ou exposer un job dédié (ex. `extract_sentinel_annual`).
     - `memory_max` : plafond mémoire du run systemd (`"2200M"`), à déclarer
       d'après un pic MESURÉ. Au-delà, le noyau tue le job, jamais PostgreSQL
       ni l'API qui partagent le VPS. `None` = pas de plafond propre au job.

@@ -1,11 +1,13 @@
-"""Backfill : enchaîne le job mensuel sur une plage de mois (ADR-004).
+"""Backfill : enchaîne l'extraction sur une plage d'années (mai) ou de mois (ADR-004).
 
 Aucune mécanique de reprise propre : chaque mois est un `job_run` idempotent.
 Relancer la même commande saute les mois déjà en `success` et refait ceux en
 `failed`, `partial` ou interrompus (`running`).
 """
 
+import datetime
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -14,11 +16,15 @@ from core import BucketId
 from jobs.sentinel.extract import (
     EXTRACTION_PIPELINE_VERSION,
     MONTHLY_BUCKET_RE,
+    REFERENCE_MONTH,
     ExtractionStatus,
     extract_sentinel_data_by_aoi,
+    latest_may_bucket,
 )
 
 logger = logging.getLogger(__name__)
+
+YEAR_RE = re.compile(r"^\d{4}$")
 
 
 def month_range(first: BucketId, last: BucketId) -> list[BucketId]:
@@ -35,6 +41,23 @@ def month_range(first: BucketId, last: BucketId) -> list[BucketId]:
         months.append(f"{year}-{month:02d}")
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     return months
+
+
+def year_range(first: str, last: str, today: datetime.date | None = None) -> list[BucketId]:
+    """Mois de mai de `first` à `last` inclus, ex. ("2016", "2018") -> 3 mois de mai.
+
+    Refuse une année dont le mois de mai n'est pas terminé : il serait extrait vide ou
+    incomplet, marqué `success`, puis sauté par le run annuel.
+    """
+    for year in (first, last):
+        if not YEAR_RE.fullmatch(year):
+            raise ValueError(f"année attendue ('YYYY'), reçu {year!r}")
+    if first > last:
+        raise ValueError(f"plage vide : {first} est après {last}")
+    latest = latest_may_bucket(today)
+    if f"{last}-{REFERENCE_MONTH:02d}" > latest:
+        raise ValueError(f"mai {last} n'est pas terminé (dernier disponible : {latest})")
+    return [f"{year}-{REFERENCE_MONTH:02d}" for year in range(int(first), int(last) + 1)]
 
 
 @dataclass
@@ -65,7 +88,8 @@ def backfill_sentinel(
 ) -> BackfillReport:
     """Lance l'extraction pour chaque mois de `months` ; renvoie le bilan par mois.
 
-    `months` : une plage (`month_range("2016-01", "2026-09")`) ou une liste
+    `months` : une plage d'années (`year_range("2016", "2026")`, mois de mai), une
+    plage de mois (`month_range("2016-01", "2026-09")`) ou une liste
     ciblée, typiquement `report.to_retry` d'un backfill précédent.
 
     Un mois en échec (`failed`) ou incomplet (`partial`, une tuile illisible)

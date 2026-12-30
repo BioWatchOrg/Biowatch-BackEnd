@@ -515,11 +515,11 @@ Aucun secret applicatif ne passe par GitHub : la CI n'a que la clé de déploiem
 Dans `apps/jobs/definitions.py`, renseigner `schedule` avec une expression
 `OnCalendar` systemd, **avec le fuseau** (sinon c'est celui du VPS, en UTC). Un job
 planifié est lancé **sans argument** : s'il en a besoin, exposer une variante
-dédiée qui les fixe (ex. `extract_sentinel_monthly`).
+dédiée qui les fixe (ex. `extract_sentinel_annual`).
 
 ```python
-register(Job(name="extract_sentinel_monthly", ...,
-             schedule="*-*-05..10 01:30:00 Europe/Paris",
+register(Job(name="extract_sentinel_annual", ...,
+             schedule="*-06-05..10 01:30:00 Europe/Paris",
              memory_max="2200M"))
 ```
 
@@ -602,11 +602,11 @@ qu'après la QA hebdomadaire. Les longs backfills ne tournent jamais sur le VPS
 (voir « Backfill Sentinel-2 » du README racine). À revoir si les déploiements
 deviennent fréquents.
 
-## Job Sentinel-2 mensuel (#36, ADR-004)
+## Job Sentinel-2 annuel (#36, ADR-004)
 
 Planifié par le registre, comme tout job (voir « Déploiement des jobs ») :
-`extract_sentinel_monthly` traite le mois précédent sur l'AOI `idf` (résolution 8),
-**chaque nuit du 5 au 10 à 01:30, heure de Paris**. Les nuits suivant un succès ne font
+`extract_sentinel_annual` traite le dernier mois de mai terminé sur l'AOI `idf` (résolution 8),
+**chaque nuit du 5 au 10 juin à 01:30, heure de Paris**. Les nuits suivant un succès ne font
 rien (idempotence de `job_run`) ; un mois `failed` ou `partial` est retenté la nuit
 suivante — c'est le « retry via job nocturne » du `CLAUDE.md`, sans code dédié.
 
@@ -618,12 +618,12 @@ E/S en priorité basse).
 Prérequis : grille H3 `idf` résolution 8 en base (`generate_h3_grid --aoi idf --resolution 8`).
 
 ```bash
-systemctl list-timers biowatch-job@extract_sentinel_monthly.timer
-sudo systemctl start biowatch-job@extract_sentinel_monthly   # premier run à la main
-journalctl -u biowatch-job@extract_sentinel_monthly -f      # logs JSON du run
+systemctl list-timers biowatch-job@extract_sentinel_annual.timer
+sudo systemctl start biowatch-job@extract_sentinel_annual   # premier run à la main
+journalctl -u biowatch-job@extract_sentinel_annual -f      # logs JSON du run
 ```
 
-L'historique (2016 → aujourd'hui, 25 à 35 h) ne se lance **pas** sur le VPS : voir la
+L'historique (un mois de mai par an depuis 2016) ne se lance **pas** sur le VPS : voir la
 section « Backfill Sentinel-2 » du README racine (exécution hors VPS, tunnel SSH).
 
 ## Import OSM mensuel (#35)

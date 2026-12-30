@@ -150,17 +150,18 @@ le log `species_features.done` et dans `job_runs.output_ref`. Pour lire la table
 récente par zone. Détails : ADR-014.
 
 ### Extraction Sentinel-2
-Indices NDVI / NDWI / NDBI / SWIR mensuels par cellule H3, calculés localement depuis les
+Indices NDVI / NDWI / NDBI / SWIR par cellule H3, calculés localement depuis les
 images Sentinel-2 L2A de Planetary Computer (gratuit, sans compte ni clé — voir ADR-004 dans
 `docs/architecture-decisions.md`). Résultat dans `satellite_features_by_zone`, une ligne par
-cellule et par mois (`bucket_id` = `YYYY-MM`).
+cellule et par mois extrait (`bucket_id` = `YYYY-MM`). Le score est annuel et utilise le mois de
+mai : la donnée satellite de l'année 2025 est `2025-05`.
 
 La grille H3 de l'AOI doit exister (`satellite_features_by_zone.zone_id` référence
 `zones_hex` — lancer `generate_h3_grid` d'abord, **même résolution**).
 ```bash
 uv run biowatch-jobs generate_h3_grid --aoi idf --resolution 8
 uv run biowatch-jobs extract_sentinel --aoi idf --bucket_id 2025-05   # un mois
-uv run biowatch-jobs extract_sentinel --aoi idf                       # le mois précédent (run mensuel)
+uv run biowatch-jobs extract_sentinel --aoi idf                       # le mois précédent
 ```
 Ordre de grandeur (IDF, résolution 8, ~18 300 cellules) : 12 à 18 min et ~1,8 Go de RAM par
 mois. Relancer un mois déjà réussi ne fait rien (idempotence) ; une tuile illisible est
@@ -187,8 +188,11 @@ Si une nouvelle édition ferait disparaître plus de 20 % des zones d'un type, l
 sans rien écrire (archive tronquée ?). Si la baisse est réelle : `--max_closed_share 1`.
 
 ### Backfill Sentinel-2 (historique)
-Enchaîne le job mois par mois. Relancer la même commande reprend là où elle s'est arrêtée
-(les mois déjà réussis sont sautés). Compter 25 à 35 h pour l'IDF depuis 2016 : à lancer
+Une année = son mois de mai : `--from 2016 --to 2026` extrait 11 mois de mai. Une année dont le
+mois de mai n'est pas terminé est refusée. Pour tous les mois d'une plage, donner des bornes
+`YYYY-MM` (`--from 2025-10 --to 2026-09`). Relancer la même commande reprend là où elle s'est arrêtée
+(les mois déjà réussis sont sautés). Compter environ 35 min pour 10 ans sur l'IDF
+(mesuré le 2026-12-29 ; 12 à 18 min par mois dans les mesures d'origine) : à lancer
 **hors VPS** (Mac branché, `caffeinate -i`), en écrivant dans la base du VPS via un tunnel SSH.
 
 C'est la **seule exception** à « les secrets de prod n'existent que sur le VPS » (ADR-005) :
@@ -215,7 +219,7 @@ ENV
 # 2. --env prod est obligatoire : sans lui, le défaut dev refuse une base *_prod.
 #    Le trap supprime .env.prod à la fin, même en cas d'échec ou de Ctrl-C.
 ( trap 'rm -f .env.prod' EXIT
-  caffeinate -i uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --from 2016-01 --to 2026-09 )
+  caffeinate -i uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --from 2016 --to 2026 )
 
 # 3. Vérifier : le fichier ne doit plus exister.
 test ! -e .env.prod && echo ".env.prod supprimé"
@@ -228,12 +232,12 @@ Le code de sortie est alors != 0 et le message donne la commande pour ne relance
 ```bash
 # même préparation (tunnel + .env.prod temporaire), puis :
 ( trap 'rm -f .env.prod' EXIT
-  uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --h3_res 8 --months 2016-04,2019-07 )
+  uv run biowatch-jobs --env prod backfill_sentinel --aoi idf --h3_res 8 --months 2016-05,2019-05 )
 ```
 Relancer un mois refait tout le mois (8 à 15 min pour l'IDF) ; les mois déjà réussis sont
 sautés. Même règle pour `extract_sentinel` : un mois incomplet sort avec un code != 0
-(visible par systemd). En prod, le run mensuel est `extract_sentinel_monthly`, planifié par
-le registre chaque nuit du 5 au 10 : un mois incomplet est retenté la nuit suivante.
+(visible par systemd). En prod, le run annuel est `extract_sentinel_annual`, planifié par
+le registre chaque nuit du 5 au 10 juin, pour le mois de mai : un mois incomplet est retenté la nuit suivante.
 
 ### Enregistrer un nouveau job
 Il faut enregistrer le nouveau job dans : apps/jobs/definitions.py

@@ -551,7 +551,7 @@ def test_osm_compute_features_missing_schema_is_not_an_exit_error(monkeypatch):
 
 
 def test_extract_sentinel_bucket_defaults_to_previous_month(monkeypatch):
-    """Sans --bucket_id, le job traite le mois précédent (run mensuel du timer)."""
+    """Sans --bucket_id, le job traite le mois précédent."""
     import jobs.definitions as definitions
 
     seen = {}
@@ -696,29 +696,29 @@ def test_extract_sentinel_success_or_skip_exits_zero(monkeypatch, status):
     args._run(args)  # ne lève pas
 
 
-def test_extract_sentinel_monthly_runs_previous_month_on_idf(monkeypatch):
+def test_extract_sentinel_annual_runs_latest_may_on_idf(monkeypatch):
     """Job planifié : aucun argument, paramètres fixés comme `extract_sentinel` par défaut."""
     import jobs.definitions as definitions
 
     seen = {}
-    monkeypatch.setattr(definitions, "previous_month_bucket", lambda: "2026-10")
+    monkeypatch.setattr(definitions, "latest_may_bucket", lambda: "2026-05")
     monkeypatch.setattr(
         definitions,
         "extract_sentinel_data_by_aoi",
         lambda **kwargs: seen.update(kwargs) or "success",
     )
-    args = build_parser().parse_args(["extract_sentinel_monthly"])
+    args = build_parser().parse_args(["extract_sentinel_annual"])
     args._run(args)
     assert seen == {
         "aoi_label": "idf",
-        "bucket": "2026-10",
+        "bucket": "2026-05",
         "resolution": 8,
         "source_version": definitions.EXTRACTION_PIPELINE_VERSION,
         "io_threads": definitions.DEFAULT_IO_THREADS,
     }
 
 
-def test_extract_sentinel_monthly_follows_the_aoi_default_resolution(monkeypatch):
+def test_extract_sentinel_annual_follows_the_aoi_default_resolution(monkeypatch):
     """La résolution vient du registre des AOI : la changer là suffit, sans recopie."""
     from types import SimpleNamespace
 
@@ -731,19 +731,19 @@ def test_extract_sentinel_monthly_follows_the_aoi_default_resolution(monkeypatch
         "extract_sentinel_data_by_aoi",
         lambda **kwargs: seen.update(kwargs) or "success",
     )
-    args = build_parser().parse_args(["extract_sentinel_monthly"])
+    args = build_parser().parse_args(["extract_sentinel_annual"])
     args._run(args)
     assert seen["resolution"] == 9
 
 
-def test_extract_sentinel_monthly_partial_month_exits_non_zero(monkeypatch):
+def test_extract_sentinel_annual_partial_month_exits_non_zero(monkeypatch):
     """Comme le run manuel : un mois incomplet marque l'unité systemd en échec."""
     import jobs.definitions as definitions
 
-    monkeypatch.setattr(definitions, "previous_month_bucket", lambda: "2026-10")
+    monkeypatch.setattr(definitions, "latest_may_bucket", lambda: "2026-05")
     monkeypatch.setattr(definitions, "extract_sentinel_data_by_aoi", lambda **kw: "partial")
-    args = build_parser().parse_args(["extract_sentinel_monthly"])
-    with pytest.raises(SystemExit, match="2026-10 incomplet"):
+    args = build_parser().parse_args(["extract_sentinel_annual"])
+    with pytest.raises(SystemExit, match="2026-05 incomplet"):
         args._run(args)
 
 
@@ -777,6 +777,24 @@ def test_backfill_sentinel_range(monkeypatch):
         "source_version": "2.0.0",
         "io_threads": 8,
     }
+
+
+def test_backfill_sentinel_year_bounds_mean_may_of_each_year(monkeypatch):
+    from jobs.sentinel import BackfillReport
+
+    seen = _fake_backfill(monkeypatch, BackfillReport())
+    args = _backfill_args("--from", "2016", "--to", "2018")
+    args._run(args)
+    assert seen["months"] == ["2016-05", "2017-05", "2018-05"]
+
+
+def test_backfill_sentinel_rejects_mixed_bounds(monkeypatch):
+    from jobs.sentinel import BackfillReport
+
+    _fake_backfill(monkeypatch, BackfillReport())
+    args = _backfill_args("--from", "2016", "--to", "2018-05")
+    with pytest.raises(ValueError, match="mensuel"):
+        args._run(args)
 
 
 def test_backfill_sentinel_targeted_months(monkeypatch):
