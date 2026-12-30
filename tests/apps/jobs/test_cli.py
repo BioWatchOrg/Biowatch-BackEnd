@@ -793,7 +793,7 @@ def test_backfill_sentinel_rejects_mixed_bounds(monkeypatch):
 
     _fake_backfill(monkeypatch, BackfillReport())
     args = _backfill_args("--from", "2016", "--to", "2018-05")
-    with pytest.raises(ValueError, match="mensuel"):
+    with pytest.raises(SystemExit, match="même format"):
         args._run(args)
 
 
@@ -812,6 +812,18 @@ def test_backfill_sentinel_requires_a_range_or_months(monkeypatch):
     _fake_backfill(monkeypatch, BackfillReport())
     args = _backfill_args("--from", "2016-01")
     with pytest.raises(SystemExit, match="--months"):
+        args._run(args)
+
+
+@pytest.mark.parametrize("env", ["dev", "prod"])
+def test_backfill_sentinel_retry_command_targets_the_env_of_the_run(monkeypatch, env):
+    """Régression (#119) : copiée après un backfill de prod, la commande visait dev."""
+    from jobs.sentinel import BackfillReport
+
+    monkeypatch.setenv("BIOWATCH_ENV", env)
+    _fake_backfill(monkeypatch, BackfillReport(partial=["2016-05"]))
+    args = _backfill_args("--from", "2016", "--to", "2017")
+    with pytest.raises(SystemExit, match=f"biowatch-jobs --env {env} backfill_sentinel --aoi idf"):
         args._run(args)
 
 

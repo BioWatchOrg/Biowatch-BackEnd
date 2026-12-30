@@ -57,13 +57,16 @@ _STAC_CFG = {
 Window = tuple[slice, slice]
 
 
-@dataclass(frozen=True)
+@dataclass
 class TileStack:
     """Une tuile ouverte : sa grille de pixels et ses dates, sans données lues.
 
     `transform`, `shape` et `epsg` décrivent la grille commune à toutes les
     dates (entrée de `geo.raster_h3.cells_to_label_grid`). `baselines[i]` est
     la version de traitement de la date `i`, pour appliquer le bon offset.
+
+    `dataset` porte des URL signées, valables ~45 min : `refresh` le recharge
+    avec des URL signées à nouveau (même grille, mêmes dates).
     """
 
     tile: str
@@ -73,6 +76,11 @@ class TileStack:
     baselines: tuple[str, ...]
     chunk_px: int
     dataset: xr.Dataset = field(repr=False, compare=False)
+    load: Callable[[], xr.Dataset] = field(repr=False, compare=False)
+
+    def refresh(self) -> None:
+        """Re-signe les URL. Garde le nouveau dataset : les blocs suivants en profitent."""
+        self.dataset = self.load()
 
     def windows(self) -> list[Window]:
         """Découpage de la grille en blocs de `chunk_px` x `chunk_px` pixels."""
@@ -95,9 +103,9 @@ def open_tile(
 
     `scenes` : les scènes d'une **seule** tuile, déjà dédoublonnées
     (`deduplicate_scenes`) — une date = une scène. La grille reste dans le CRS
-    natif de la tuile (UTM), sans reprojection. Les URL sont signées au moment
-    de chaque lecture (`sign_url`), jamais à l'avance : un jeton ne peut pas
-    expirer pendant un long run.
+    natif de la tuile (UTM), sans reprojection. Les URL sont signées ici, une
+    seule fois (`sign_url`) : le jeton peut expirer pendant la lecture de la
+    tuile, c'est `read_block` qui les re-signe avant de retenter un bloc.
     """
     if not scenes:
         raise ValueError("open_tile needs at least one scene")
@@ -121,18 +129,22 @@ def open_tile(
         GDAL_HTTP_CONNECTTIMEOUT=10,
         GDAL_HTTP_TIMEOUT=60,
     )
-    dataset = odc.stac.load(
-        [scene.item for scene in ordered],
-        bands=list(BANDS.values()),
-        groupby="id",  # une date = une scène, déjà dédoublonnée
-        crs=f"EPSG:{epsg}",
-        resolution=RESOLUTION_M,
-        geopolygon=mapping(region),
-        chunks={"x": chunk_px, "y": chunk_px},
-        resampling=_RESAMPLING,
-        stac_cfg=_STAC_CFG,
-        patch_url=sign_url,
-    )
+
+    def load() -> xr.Dataset:
+        return odc.stac.load(
+            [scene.item for scene in ordered],
+            bands=list(BANDS.values()),
+            groupby="id",  # une date = une scène, déjà dédoublonnée
+            crs=f"EPSG:{epsg}",
+            resolution=RESOLUTION_M,
+            geopolygon=mapping(region),
+            chunks={"x": chunk_px, "y": chunk_px},
+            resampling=_RESAMPLING,
+            stac_cfg=_STAC_CFG,
+            patch_url=sign_url,
+        )
+
+    dataset = load()
     _check_dates_match(tile, dataset, ordered)
     geobox = dataset.odc.geobox
     stack = TileStack(
@@ -143,6 +155,7 @@ def open_tile(
         baselines=tuple(scene.baseline for scene in ordered),
         chunk_px=chunk_px,
         dataset=dataset,
+        load=load,
     )
     logger.info(
         "planetary computer tile opened",
@@ -177,6 +190,8 @@ def _check_dates_match(tile: str, dataset: xr.Dataset, ordered: Sequence[Scene])
 # connexion se dégrade, GDAL abandonne une lecture en quelques secondes. Sans
 # ce filet, un seul bloc en échec faisait perdre toute la tuile (~7 000
 # cellules, constaté sur un run IDF réel). Pauses entre tentatives, en secondes.
+# Les URL sont re-signées avant chaque nouvelle tentative : un jeton expiré en
+# cours de tuile (403 sur toutes les lectures) rendait le mois incomplet (#119).
 BLOCK_RETRY_DELAYS_S = (10, 30)
 
 
@@ -193,12 +208,16 @@ def read_block(
     Les valeurs sont les DN bruts (uint16, 0 = nodata ; SCL en uint8) : la
     conversion en réflectance se fait côté calcul, date par date, avec
     `stack.baselines`. Une lecture en échec est retentée après chaque pause de
-    `retry_delays_s` ; au-delà, `PlanetaryComputerError`.
+    `retry_delays_s`, avec des URL re-signées (`stack.refresh`) ; au-delà,
+    `PlanetaryComputerError`.
     """
     ys, xs = window
     context = {"tile": stack.tile, "window": str(window)}
     for attempt, delay in enumerate([*retry_delays_s, None], start=1):
         try:
+            if attempt > 1:
+                # Dans le `try` : obtenir un nouveau jeton passe par le réseau.
+                stack.refresh()
             block = _compute_block(stack, ys, xs, io_threads)
         except (RasterioError, OSError) as e:
             if delay is None:

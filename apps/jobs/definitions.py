@@ -16,7 +16,7 @@ import logging
 from argparse import ArgumentParser, Namespace
 
 from clients import DEFAULT_IO_THREADS, init_db
-from core import load_aoi
+from core import load_aoi, resolve_env
 from geo import generate_h3_grid
 from protected_areas import DEFAULT_MAX_CLOSED_SHARE, PROTECTED_AREA_TYPES
 from species import (
@@ -315,7 +315,12 @@ def _run_backfill_sentinel(args: Namespace) -> None:
         months = [m.strip() for m in args.months.split(",") if m.strip()]
     elif args.from_bucket and args.to_bucket:
         # Bornes en années ('2016') : le mois de mai de chaque année. Sinon, mois par mois.
-        by_year = len(args.from_bucket) == len(args.to_bucket) == len("YYYY")
+        if len(args.from_bucket) != len(args.to_bucket):
+            raise SystemExit(
+                f"backfill_sentinel : --from et --to doivent avoir le même format (deux années "
+                f"'YYYY' ou deux mois 'YYYY-MM'), reçu {args.from_bucket!r} et {args.to_bucket!r}"
+            )
+        by_year = len(args.from_bucket) == len("YYYY")
         months = (year_range if by_year else month_range)(args.from_bucket, args.to_bucket)
     else:
         raise SystemExit("backfill_sentinel : donner --from et --to, ou --months")
@@ -337,8 +342,8 @@ def _run_backfill_sentinel(args: Namespace) -> None:
             f"(échec : {', '.join(report.failed) or 'aucun'} ; "
             f"incomplets : {', '.join(report.partial) or 'aucun'} ; "
             f"en cours ailleurs : {', '.join(report.running) or 'aucun'}).\n"
-            f"Pour ne relancer que ceux-là : uv run biowatch-jobs backfill_sentinel "
-            f"--aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(broken)}"
+            f"Pour ne relancer que ceux-là : uv run biowatch-jobs --env {resolve_env()} "
+            f"backfill_sentinel --aoi {args.aoi} --h3_res {args.h3_res} --months {','.join(broken)}"
         )
     if report.running:
         # Rien en échec : seulement des mois qu'un autre run traite. Même code que le job
