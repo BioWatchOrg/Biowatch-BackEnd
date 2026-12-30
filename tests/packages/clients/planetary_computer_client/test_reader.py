@@ -135,7 +135,7 @@ def test_read_block_values_and_types(scenes, region):
     assert np.all(block["scl"][:, 2:-2, 2:-2] == 4)
 
 
-def test_urls_are_signed_at_read_time(scenes, region):
+def test_urls_are_signed_when_the_tile_is_opened(scenes, region):
     signed = []
 
     def sign(url):
@@ -143,6 +143,7 @@ def test_urls_are_signed_at_read_time(scenes, region):
         return url
 
     stack = open_tile(scenes, region, chunk_px=16, sign_url=sign)
+    assert len(signed) >= len(BANDS)  # signées dès open_tile, avant read_block
     read_block(stack, stack.windows()[0], io_threads=1)
     assert len(signed) >= len(BANDS)
     assert all(url.endswith(".tif") for url in signed)
@@ -225,7 +226,7 @@ def test_read_block_resigns_urls_when_the_token_expires_mid_read(scenes, region,
         return url if valid_token["n"] == 2 else url.replace(".tif", ".expired.tif")
 
     # Le jeton n°1 est mort dès l'ouverture : seul le fichier signé avec le n°2 existe.
-    for path in tmp_path.glob("*.tif"):
+    for path in list(tmp_path.glob("*.tif")):
         shutil.copy(path, path.with_name(path.name.replace(".tif", ".expired.tif")))
     stack = open_tile(scenes, region, chunk_px=16, sign_url=sign)
     for path in tmp_path.glob("*.expired.tif"):
@@ -241,3 +242,34 @@ def test_read_block_resigns_urls_when_the_token_expires_mid_read(scenes, region,
     slept = []
     read_block(stack, stack.windows()[1], io_threads=1, sleep=slept.append)
     assert slept == []
+
+
+def test_read_block_keeps_previous_dataset_when_reopen_fails(scenes, region, tmp_path):
+    stack = open_tile(scenes, region, chunk_px=16, sign_url=_no_sign)
+    for path in tmp_path.glob("*_B04.tif"):
+        path.unlink()
+    original = stack.dataset
+    reopen_calls = []
+
+    def failing_reopen():
+        reopen_calls.append(1)
+        raise OSError("reopen boom")
+
+    stack.reopen = failing_reopen
+    sleeps = []
+    with pytest.raises(PlanetaryComputerError, match="after 3 attempts"):
+        read_block(stack, stack.windows()[0], io_threads=1, sleep=sleeps.append)
+    assert sleeps == [10, 30]
+    assert len(reopen_calls) == 2  # une tentative de réouverture par retry
+    assert stack.dataset is original
+
+
+def test_read_block_retries_without_reopen_when_not_available(scenes, region, tmp_path):
+    stack = open_tile(scenes, region, chunk_px=16, sign_url=_no_sign)
+    for path in tmp_path.glob("*_B04.tif"):
+        path.unlink()
+    stack = dataclasses.replace(stack, reopen=None)
+    sleeps = []
+    with pytest.raises(PlanetaryComputerError, match="after 3 attempts"):
+        read_block(stack, stack.windows()[0], io_threads=1, sleep=sleeps.append)
+    assert sleeps == [10, 30]
