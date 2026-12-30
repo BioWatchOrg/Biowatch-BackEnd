@@ -115,14 +115,14 @@ def test_main_writes_the_registry_manifest_on_stdout(capsys):
     assert capsys.readouterr().out == timer_manifest(get_jobs())
 
 
-def test_sentinel_monthly_run_is_scheduled_with_its_measured_memory_cap():
-    """Le run mensuel de #99 passe par le registre, plus par une unité écrite à la main."""
+def test_sentinel_annual_run_is_scheduled_with_its_measured_memory_cap():
+    """Le run annuel de mai passe par le registre, plus par une unité écrite à la main."""
     line = next(
         line
         for line in timer_manifest(get_jobs()).splitlines()
-        if line.startswith("extract_sentinel_monthly\t")
+        if line.startswith("extract_sentinel_annual\t")
     )
-    assert line == "extract_sentinel_monthly\t*-*-05..10 01:30:00 Europe/Paris\t2200M"
+    assert line == "extract_sentinel_annual\t*-06-05..10 01:30:00 Europe/Paris\t2200M"
 
 
 def test_osm_monthly_import_is_scheduled_by_the_registry():

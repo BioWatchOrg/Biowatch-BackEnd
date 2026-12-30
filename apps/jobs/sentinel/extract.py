@@ -61,6 +61,10 @@ EXTRACTION_PIPELINE_VERSION = "2.0.0"
 
 MONTHLY_BUCKET_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
+# Mois qui représente une année (ADR-004, update 2026-12-30) : peu de nuages en IDF,
+# végétation active, pas encore de stress hydrique d'été.
+REFERENCE_MONTH = 5
+
 # Issue d'un mois : "partial" = au moins une tuile illisible, ses cellules sont
 # dans job_run_zone_errors et n'ont pas de ligne -> le mois est à relancer.
 ExtractionStatus = Literal["success", "partial", "skipped"]
@@ -69,10 +73,20 @@ ExtractionStatus = Literal["success", "partial", "skipped"]
 def previous_month_bucket(today: datetime.date | None = None) -> BucketId:
     """Bucket du mois précédent (ex. le 5 novembre -> "YYYY-10").
 
-    Sert de défaut au run mensuel : on traite le mois M-1, complet.
+    Sert de défaut à `extract_sentinel` lancé sans mois : on traite le mois M-1, complet.
     """
     first_of_month = (today or biowatch_now()).replace(day=1)
     return format_bucket_id(first_of_month - datetime.timedelta(days=1), BucketFormat.MONTHLY)
+
+
+def latest_may_bucket(today: datetime.date | None = None) -> BucketId:
+    """Dernier mois de mai terminé (ex. le 5 juin 2027 -> "2027-05", le 31 mai 2027 -> "2026-05").
+
+    Sert au run annuel : le score est annuel et utilise le satellite de mai (ADR-004).
+    """
+    day = today or biowatch_now()
+    year = day.year if day.month > REFERENCE_MONTH else day.year - 1
+    return f"{year}-{REFERENCE_MONTH:02d}"
 
 
 def _region_of(cells: list[H3Cell]) -> shapely.Polygon:

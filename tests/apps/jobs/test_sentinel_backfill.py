@@ -1,9 +1,11 @@
 """Tests for jobs.sentinel.backfill."""
 
+import datetime
+
 import pytest
 from clients import JobAlreadyRunning
 
-from jobs.sentinel import BackfillReport, backfill_sentinel, month_range
+from jobs.sentinel import BackfillReport, backfill_sentinel, month_range, year_range
 
 
 def test_month_range_crosses_years():
@@ -27,6 +29,28 @@ def test_month_range_rejects_non_monthly(first, last):
 def test_month_range_rejects_reversed_range():
     with pytest.raises(ValueError, match="plage vide"):
         month_range("2026-02", "2025-11")
+
+
+def test_year_range_gives_may_of_each_year():
+    assert year_range("2016", "2018") == ["2016-05", "2017-05", "2018-05"]
+
+
+@pytest.mark.parametrize(("first", "last"), [("2016-05", "2018"), ("2016", "18")])
+def test_year_range_rejects_non_yearly(first, last):
+    with pytest.raises(ValueError, match="année attendue"):
+        year_range(first, last)
+
+
+def test_year_range_rejects_reversed_range():
+    with pytest.raises(ValueError, match="plage vide"):
+        year_range("2018", "2016")
+
+
+def test_year_range_rejects_a_may_that_is_not_over():
+    """Extrait trop tôt, ce mois serait vide mais `success`, donc sauté par le run de juin."""
+    with pytest.raises(ValueError, match="mai 2027 n'est pas terminé"):
+        year_range("2026", "2027", today=datetime.date(2027, 5, 31))
+    assert year_range("2026", "2027", today=datetime.date(2027, 6, 1)) == ["2026-05", "2027-05"]
 
 
 def test_backfill_runs_every_month_in_order():

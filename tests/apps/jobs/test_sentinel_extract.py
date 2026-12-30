@@ -23,7 +23,7 @@ from shapely.geometry import Point, box
 
 import jobs.sentinel.extract as sentinel_extract
 from clients import JobAlreadySucceeded, PlanetaryComputerError
-from jobs.sentinel import EXTRACTION_PIPELINE_VERSION, previous_month_bucket
+from jobs.sentinel import EXTRACTION_PIPELINE_VERSION, latest_may_bucket, previous_month_bucket
 
 # Deux tuiles : WEST possède cellA et cellB, EAST possède cellC. cellD n'est
 # couverte par aucune tuile ce mois-là.
@@ -214,6 +214,19 @@ def test_job_already_succeeded_is_a_noop(calls, monkeypatch):
 )
 def test_previous_month_bucket(today, expected):
     assert previous_month_bucket(today) == expected
+
+
+@pytest.mark.parametrize(
+    ("today", "expected"),
+    [
+        (datetime.date(2027, 6, 5), "2027-05"),
+        (datetime.date(2027, 5, 31), "2026-05"),
+        (datetime.date(2027, 1, 10), "2026-05"),
+        (datetime.date(2026, 12, 30), "2026-05"),
+    ],
+)
+def test_latest_may_bucket(today, expected):
+    assert latest_may_bucket(today) == expected
 
 
 def test_previous_month_bucket_defaults_to_today():

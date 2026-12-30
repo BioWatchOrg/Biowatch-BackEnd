@@ -34,8 +34,10 @@ from jobs.sentinel import (
     EXTRACTION_PIPELINE_VERSION,
     backfill_sentinel,
     extract_sentinel_data_by_aoi,
+    latest_may_bucket,
     month_range,
     previous_month_bucket,
+    year_range,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,7 +99,7 @@ register(
 
 
 # AOI du run annuel planifié : choix produit, pas un défaut technique (même AOI
-# que extract_sentinel_monthly).
+# que extract_sentinel_annual).
 GBIF_ANNUAL_AOI = "idf"
 
 
@@ -265,26 +267,27 @@ register(
         help="Calcule les indices Sentinel-2 mensuels d'une AOI (Planetary Computer, ADR-004).",
         run=_run_extract_sentinel,
         configure=_configure_extract_sentinel,
-        # Lancé à la main (un mois, une AOI au choix). Le run mensuel planifié
-        # est extract_sentinel_monthly, ci-dessous.
+        # Lancé à la main (un mois, une AOI au choix). Le run annuel planifié
+        # est extract_sentinel_annual, ci-dessous.
         schedule=None,
     )
 )
 
 
-# AOI du run mensuel planifié : choix produit, pas un défaut technique.
-SENTINEL_MONTHLY_AOI = "idf"
+# AOI du run annuel planifié : choix produit, pas un défaut technique.
+SENTINEL_ANNUAL_AOI = "idf"
 
 
-def _run_extract_sentinel_monthly(args: Namespace) -> None:
+def _run_extract_sentinel_annual(args: Namespace) -> None:
     # Un job planifié est lancé sans argument : ses paramètres sont fixés ici.
-    # Mois précédent (bucket_id=None), et la résolution de référence de l'AOI
+    # Dernier mois de mai terminé (et non le mois précédent : un lancement à la main hors
+    # de juin traiterait un autre mois), et la résolution de référence de l'AOI
     # (`default_res` du registre des AOI) plutôt qu'une copie qui divergerait.
     _run_extract_sentinel(
         Namespace(
-            aoi=SENTINEL_MONTHLY_AOI,
-            bucket_id=None,
-            h3_res=load_aoi(SENTINEL_MONTHLY_AOI).default_res,
+            aoi=SENTINEL_ANNUAL_AOI,
+            bucket_id=latest_may_bucket(),
+            h3_res=load_aoi(SENTINEL_ANNUAL_AOI).default_res,
             source_version=EXTRACTION_PIPELINE_VERSION,
             io_threads=DEFAULT_IO_THREADS,
         )
@@ -293,13 +296,13 @@ def _run_extract_sentinel_monthly(args: Namespace) -> None:
 
 register(
     Job(
-        name="extract_sentinel_monthly",
-        help="Run mensuel planifié : extract_sentinel sur l'AOI idf pour le mois précédent.",
-        run=_run_extract_sentinel_monthly,
-        # ADR-004 : chaque nuit du 5 au 10. Le 5 laisse au catalogue le temps
+        name="extract_sentinel_annual",
+        help="Run annuel planifié : extract_sentinel sur l'AOI idf pour le dernier mois de mai.",
+        run=_run_extract_sentinel_annual,
+        # ADR-004 (update 2026-12-30) : chaque nuit du 5 au 10 juin. Le 5 laisse au catalogue le temps
         # d'ingérer les dernières images du mois ; les nuits suivantes servent de
         # retry (un mois déjà en success est sauté par l'idempotence de job_run).
-        schedule="*-*-05..10 01:30:00 Europe/Paris",
+        schedule="*-06-05..10 01:30:00 Europe/Paris",
         # Pic mesuré ~1,8 Go pour l'IDF (#99) : au-delà, le noyau tue ce job,
         # jamais PostgreSQL ni l'API.
         memory_max="2200M",
@@ -311,7 +314,9 @@ def _run_backfill_sentinel(args: Namespace) -> None:
     if args.months:
         months = [m.strip() for m in args.months.split(",") if m.strip()]
     elif args.from_bucket and args.to_bucket:
-        months = month_range(args.from_bucket, args.to_bucket)
+        # Bornes en années ('2016') : le mois de mai de chaque année. Sinon, mois par mois.
+        by_year = len(args.from_bucket) == len(args.to_bucket) == len("YYYY")
+        months = (year_range if by_year else month_range)(args.from_bucket, args.to_bucket)
     else:
         raise SystemExit("backfill_sentinel : donner --from et --to, ou --months")
     report = backfill_sentinel(
@@ -357,12 +362,12 @@ def _configure_backfill_sentinel(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--from",
         dest="from_bucket",
-        help="Premier mois de la plage, 'YYYY-MM' (ex: '2016-01'). Avec --to.",
+        help="Début de la plage : une année 'YYYY' (son mois de mai) ou un mois 'YYYY-MM'. Avec --to.",
     )
     parser.add_argument(
         "--to",
         dest="to_bucket",
-        help="Dernier mois inclus de la plage, 'YYYY-MM'. Avec --from.",
+        help="Fin incluse de la plage, au même format que --from.",
     )
     parser.add_argument(
         "--months",
@@ -386,10 +391,10 @@ def _configure_backfill_sentinel(parser: ArgumentParser) -> None:
 register(
     Job(
         name="backfill_sentinel",
-        help="Extrait les indices Sentinel-2 mois par mois sur une plage (reprise automatique).",
+        help="Extrait les indices Sentinel-2 sur une plage d'années (mai) ou de mois (reprise auto).",
         run=_run_backfill_sentinel,
         configure=_configure_backfill_sentinel,
-        # Historique 2016 → aujourd'hui (25 à 35 h) : lancé à la main, hors VPS.
+        # Historique 2016 → aujourd'hui (un mois de mai par an) : lancé à la main, hors VPS.
         schedule=None,
     )
 )
