@@ -209,3 +209,35 @@ def test_read_block_recovers_from_a_transient_failure(scenes, region, tmp_path, 
     block = read_block(stack, stack.windows()[0], io_threads=1, sleep=sleeps.append)
     assert len(calls) == 2 and sleeps == [10]
     assert np.all(block["red"][:, 2:-2, 2:-2][0] == 1000)
+
+
+def test_read_block_resigns_urls_when_the_token_expires_mid_read(scenes, region, tmp_path):
+    """Régression #119 : les URL sont signées à l'ouverture ; si le jeton expire
+    pendant la lecture, la nouvelle tentative doit rouvrir la tuile (re-signer)."""
+    import shutil
+
+    valid_token = {"n": 1}
+    signed_with = []
+
+    def sign(url):
+        signed_with.append(valid_token["n"])
+        # Les URL signées avec un ancien jeton pointent vers un fichier absent (403).
+        return url if valid_token["n"] == 2 else url.replace(".tif", ".expired.tif")
+
+    # Le jeton n°1 est mort dès l'ouverture : seul le fichier signé avec le n°2 existe.
+    for path in tmp_path.glob("*.tif"):
+        shutil.copy(path, path.with_name(path.name.replace(".tif", ".expired.tif")))
+    stack = open_tile(scenes, region, chunk_px=16, sign_url=sign)
+    for path in tmp_path.glob("*.expired.tif"):
+        path.unlink()
+
+    def sleep(_delay):
+        valid_token["n"] = 2  # le jeton est renouvelé pendant la pause
+
+    block = read_block(stack, stack.windows()[0], io_threads=1, sleep=sleep)
+    assert np.all(block["red"][:, 2:-2, 2:-2][0] == 1000)
+    assert 2 in signed_with  # la tuile a bien été rouverte et re-signée
+    # Les blocs suivants réutilisent les URL fraîches : aucune pause.
+    slept = []
+    read_block(stack, stack.windows()[1], io_threads=1, sleep=slept.append)
+    assert slept == []

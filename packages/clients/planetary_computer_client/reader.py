@@ -5,6 +5,7 @@ Rien n'est téléchargé à l'ouverture (`open_tile`) : seuls les blocs demandé
 """
 
 import datetime
+import functools
 import logging
 import time
 import warnings
@@ -57,7 +58,7 @@ _STAC_CFG = {
 Window = tuple[slice, slice]
 
 
-@dataclass(frozen=True)
+@dataclass
 class TileStack:
     """Une tuile ouverte : sa grille de pixels et ses dates, sans données lues.
 
@@ -73,6 +74,9 @@ class TileStack:
     baselines: tuple[str, ...]
     chunk_px: int
     dataset: xr.Dataset = field(repr=False, compare=False)
+    # Rouvre la tuile (re-signe les URL) ; utilisé par `read_block` avant une
+    # nouvelle tentative. `None` : pas de réouverture possible.
+    reopen: Callable[[], "TileStack"] | None = field(default=None, repr=False, compare=False)
 
     def windows(self) -> list[Window]:
         """Découpage de la grille en blocs de `chunk_px` x `chunk_px` pixels."""
@@ -95,9 +99,10 @@ def open_tile(
 
     `scenes` : les scènes d'une **seule** tuile, déjà dédoublonnées
     (`deduplicate_scenes`) — une date = une scène. La grille reste dans le CRS
-    natif de la tuile (UTM), sans reprojection. Les URL sont signées au moment
-    de chaque lecture (`sign_url`), jamais à l'avance : un jeton ne peut pas
-    expirer pendant un long run.
+    natif de la tuile (UTM), sans reprojection. Les URL sont signées **une
+    seule fois, ici** (`sign_url`, via `patch_url` d'odc-stac) : le jeton SAS
+    (45 min) peut donc expirer pendant la lecture. `read_block` rouvre la tuile
+    (`TileStack.reopen`) avant de retenter un bloc en échec, ce qui re-signe.
     """
     if not scenes:
         raise ValueError("open_tile needs at least one scene")
@@ -143,6 +148,7 @@ def open_tile(
         baselines=tuple(scene.baseline for scene in ordered),
         chunk_px=chunk_px,
         dataset=dataset,
+        reopen=functools.partial(open_tile, scenes, region, chunk_px=chunk_px, sign_url=sign_url),
     )
     logger.info(
         "planetary computer tile opened",
@@ -193,7 +199,9 @@ def read_block(
     Les valeurs sont les DN bruts (uint16, 0 = nodata ; SCL en uint8) : la
     conversion en réflectance se fait côté calcul, date par date, avec
     `stack.baselines`. Une lecture en échec est retentée après chaque pause de
-    `retry_delays_s` ; au-delà, `PlanetaryComputerError`.
+    `retry_delays_s` ; au-delà, `PlanetaryComputerError`. Avant chaque nouvelle
+    tentative la tuile est rouverte (URL re-signées : le jeton a pu expirer) et
+    `stack.dataset` est remplacé, pour que les blocs suivants en profitent.
     """
     ys, xs = window
     context = {"tile": stack.tile, "window": str(window)}
@@ -220,9 +228,27 @@ def read_block(
                 },
             )
             sleep(delay)
+            _refresh_stack(stack, context)
             continue
         return {role: np.asarray(block[asset].values) for role, asset in BANDS.items()}
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _refresh_stack(stack: TileStack, context: dict[str, str]) -> None:
+    """Rouvre la tuile pour re-signer ses URL (jeton SAS expiré). Un échec de
+    réouverture n'est pas fatal : la tentative suivante réutilise l'ancien dataset."""
+    if stack.reopen is None:
+        return
+    try:
+        stack.dataset = stack.reopen().dataset
+    except (RasterioError, OSError, PlanetaryComputerError) as e:
+        logger.warning(
+            "planetary computer tile reopen failed, keeping previous signed urls",
+            extra={
+                "event": "planetary_computer.reopen_error",
+                "context": {**context, "error": str(e)},
+            },
+        )
 
 
 def _compute_block(stack: TileStack, ys: slice, xs: slice, io_threads: int) -> xr.Dataset:
