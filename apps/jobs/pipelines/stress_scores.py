@@ -11,7 +11,7 @@ sous-indice sans donnée exploitable vaut NULL, jamais 0 (ADR-012).
 
 Une année n'est calculée que si ses quatre jeux de données existent : sans les espèces, par
 exemple, la biodiversité serait retirée du score et l'année ne serait plus comparable aux
-autres.
+autres. OSM et le satellite doivent aussi couvrir presque toute l'AOI (`MIN_COVERAGE`).
 
 Une seule `source_version` est lue par source et par période : celle au `computed_at` le plus
 récent parmi les zones de l'AOI, jamais la plus récente par zone (ADR-014, point 5).
@@ -49,7 +49,7 @@ from scoring import (
     compute_global_score,
     compute_sub_indices,
 )
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, and_, func, select
 from sqlalchemy.orm import Session
 
 from jobs.sentinel.extract import REFERENCE_MONTH
@@ -61,6 +61,13 @@ STRESS_SCORES_JOB_NAME = "compute_stress_scores"
 # Version de l'assemblage ci-dessous (quelles lignes sont lues), PAS une date. Les formules
 # ont leurs propres versions dans `scoring`.
 COMPUTE_VERSION = "1"
+
+# Part minimale des zones de l'AOI qui doivent avoir une ligne OSM et satellite. Un mois
+# satellite `partial` est enregistré sans les zones de sa tuile illisible : il ne doit pas
+# passer pour complet. Pas 100 % : quelques zones OSM peuvent échouer définitivement (ADR-010).
+# Les espèces n'ont pas de seuil : une zone sans observation n'a pas de ligne, et leur run
+# écrit tout ou rien.
+MIN_COVERAGE = 0.95
 
 SCORE_COLUMNS = (
     "score_global",
@@ -86,6 +93,7 @@ class SourceData:
     period: str | int  # valeur de `bucket_id` ou `period_year`
     source_version: str
     computed_at: datetime.datetime  # du dernier calcul de cette version
+    coverage: float  # part des zones de l'AOI qui ont une ligne
 
     @property
     def fingerprint(self) -> str:
@@ -108,7 +116,14 @@ class YearInputs:
 
     @property
     def missing(self) -> list[str]:
-        return [name for name, source in vars(self).items() if source is None]
+        """Sources absentes, ou qui couvrent trop peu de zones (`MIN_COVERAGE`)."""
+        missing = []
+        for name, source in vars(self).items():
+            if source is None:
+                missing.append(name)
+            elif name != "species" and source.coverage < MIN_COVERAGE:
+                missing.append(f"{name} ({source.coverage:.1%} des zones)")
+        return missing
 
 
 def satellite_bucket(year: int) -> str:
@@ -143,7 +158,23 @@ def _latest_source(
     if source_version is not None:
         query = query.where(table.source_version == source_version)
     row = session.execute(query).first()
-    return None if row is None else SourceData(period, row[0], row[1])
+    if row is None:
+        return None
+    # Zones de l'AOI, et parmi elles celles qui ont une ligne de cette version.
+    total, covered = session.execute(
+        select(func.count(ZonesHex.zone_id), func.count(table.zone_id))
+        .select_from(ZonesHex)
+        .outerjoin(
+            table,
+            and_(
+                table.zone_id == ZonesHex.zone_id,
+                _period_column(table) == period,
+                table.source_version == row[0],
+            ),
+        )
+        .where(ZonesHex.aoi_id == aoi_label, ZonesHex.resolution == resolution)
+    ).one()
+    return SourceData(period, row[0], row[1], coverage=covered / total)
 
 
 def resolve_year(session: Session, aoi_label: str, resolution: int, year: int) -> YearInputs:
@@ -230,6 +261,9 @@ def compute_stress_scores_for_year(
     """Calcule et écrit les scores d'une AOI pour une année.
 
     `inputs` vient de `resolve_year`. Lève `StressScoreError` si une source manque.
+
+    Une source recalculée entre `resolve_year` et la lecture ci-dessous donne un score à jour
+    sous l'ancienne clé : le passage suivant voit un autre `computed_at` et refait l'année.
     """
     osm, satellite, reference, species = (
         inputs.osm,
@@ -237,7 +271,8 @@ def compute_stress_scores_for_year(
         inputs.satellite_reference,
         inputs.species,
     )
-    if osm is None or satellite is None or reference is None or species is None:
+    # Les `is None` sont déjà dans `missing` : ils sont là pour le typage.
+    if inputs.missing or osm is None or satellite is None or reference is None or species is None:
         raise StressScoreError(f"{year} : données manquantes ({', '.join(inputs.missing)})")
     aoi = load_aoi(aoi_label)
     key = scores_idempotency_key(aoi_label, aoi.version, aoi.default_res, year, method, inputs)
@@ -345,7 +380,7 @@ class StressScoresReport:
     failed: list[int] = field(default_factory=list)
     # Un autre run calcule cette année : ni échec ni succès.
     running: list[int] = field(default_factory=list)
-    # Année sans toutes ses données -> sources manquantes. Pas un échec.
+    # Année sans toutes ses données -> sources manquantes ou trop partielles. Pas un échec.
     incomplete: dict[int, list[str]] = field(default_factory=dict)
 
 
@@ -359,8 +394,9 @@ def compute_stress_scores(
 
     Par défaut, toutes les années dont le mois de mai est en base ; celles à qui il manque
     une source sont signalées dans `incomplete`. Une année en échec n'arrête pas les autres.
-    Lève `StressScoreError` avant tout run si la grille est absente, si une année demandée
-    dans `years` est incomplète, ou si aucune année n'est calculable.
+    Sans `years`, n'avoir aucune année calculable n'est pas une erreur (WARNING) : le run
+    planifié attend ses données. Lève `StressScoreError` avant tout run si la grille est
+    absente ou si une année demandée dans `years` est incomplète.
     """
     resolution = load_aoi(aoi_label).default_res
     report = StressScoresReport()
@@ -386,11 +422,16 @@ def compute_stress_scores(
                 "context": {"aoi": aoi_label, "incomplete": report.incomplete},
             },
         )
-    if len(report.incomplete) == len(inputs) or (years is not None and report.incomplete):
+    if years is not None and report.incomplete:
         details = " ; ".join(
             f"{year} sans {', '.join(missing)}" for year, missing in report.incomplete.items()
         )
-        raise StressScoreError(f"données manquantes : {details or 'aucun mois de mai en base'}")
+        raise StressScoreError(f"données manquantes : {details}")
+    if len(report.incomplete) == len(inputs):
+        logger.warning(
+            "no year has all its data, nothing to score",
+            extra={"event": "stress_scores.nothing_to_compute", "context": {"aoi": aoi_label}},
+        )
 
     for year, found in inputs.items():
         if found.missing:

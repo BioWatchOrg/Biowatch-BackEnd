@@ -1207,7 +1207,10 @@ recalcul tous les deux mois avec la dernière version disponible de chaque sourc
 1. **Score annuel**, `bucket_id = "YYYY"`. OSM et espèces : année `YYYY`. Satellite : mai de
    l'année (`YYYY-05`), référence = mai de l'année précédente (ADR-004, update 2026-12-30).
 2. **Années complètes seulement** : OSM, satellite, référence satellite et espèces. Sinon
-   l'année n'est pas calculée, et elle est signalée. Une zone sans donnée dans une année
+   l'année n'est pas calculée, et elle est signalée. OSM et le satellite doivent couvrir au
+   moins 95 % des zones de l'AOI (`MIN_COVERAGE`). Sans `--year`, n'avoir aucune année complète
+   donne un WARNING, pas un échec : le run planifié attend ses données. Avec `--year`, une
+   année incomplète est refusée. Une zone sans donnée dans une année
    complète garde la règle d'ADR-012 (sous-indice `NULL`, poids renormalisés).
 3. **Une seule `source_version` par source et par période** : celle au `computed_at` le plus
    récent parmi les zones de l'AOI (règle d'ADR-014, étendue à OSM et au satellite). La
@@ -1216,13 +1219,19 @@ recalcul tous les deux mois avec la dernière version disponible de chaque sourc
    de chaque source, méthode, `SUB_INDICES_VERSION`, `GLOBAL_SCORE_VERSION`, `COMPUTE_VERSION`,
    version de l'AOI. Rien n'a changé : l'année est sautée.
 5. **Planification le 20 de chaque mois**, au lieu de tous les deux mois.
-6. Méthode écrite par défaut : `MVP_METHOD` (ADR-013). `--method` en ajoute une autre à côté.
+6. **Un run par année, sans erreur par zone** : le calcul est relatif au lot (ADR-012), une
+   zone ne se reprend pas seule. `job_run_zone_errors` n'est donc pas utilisé ici.
+7. Méthode écrite par défaut : `MVP_METHOD` (ADR-013). `--method` en ajoute une autre à côté.
 
 **Pourquoi**
 
 - Point 2 : si les espèces manquent pour toute une année, la biodiversité disparaît du score et
   les poids se reportent sur les autres sous-indices. L'année ne serait plus comparable aux
   autres, sans que rien ne le montre.
+- Point 2, seuil : un mois satellite dont une tuile est illisible est enregistré sans les zones
+  de cette tuile. Pas 100 %, car quelques zones OSM peuvent échouer définitivement (ADR-010).
+  Pas de seuil pour les espèces : une zone sans observation n'a pas de ligne, et leur run écrit
+  tout ou rien.
 - Point 4 : un mois satellite incomplet puis relancé garde la même `source_version`. Sans
   `computed_at` dans la clé, le score resterait celui des données incomplètes.
 - Point 5 : les sources arrivent à des dates différentes (OSM en janvier, satellite en juin,
@@ -1238,6 +1247,8 @@ recalcul tous les deux mois avec la dernière version disponible de chaque sourc
   peut changer. Il est mis à jour en place, sans historique.
 - Les scores restent relatifs au lot (ADR-012) : comparer deux années compare des rangs.
 - `score_protection` reste `NULL` (V1).
+- Entre 95 et 100 % de couverture, l'année est calculée ; les zones manquantes sont
+  notées sans cette source (règle d'ADR-012). Relancer le mois satellite la fait recalculer.
 
 **Remise en cause**
 

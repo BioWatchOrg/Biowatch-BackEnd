@@ -22,7 +22,9 @@ from clients import (
 from clients.db.session import get_sessionmaker
 from sqlalchemy import create_engine, delete, select, text, update
 
+import jobs.definitions as definitions
 import jobs.pipelines.stress_scores as job
+from jobs.cli import build_parser
 from jobs.pipelines.stress_scores import StressScoreError, compute_stress_scores
 
 ZONES = [f"z{i:02d}" for i in range(12)]  # >= MIN_BATCH_SIZE : la dynamique est calculable
@@ -201,7 +203,8 @@ def test_only_the_latest_version_of_a_source_is_read(seeded):
     assert _scores(seeded)["z01", "m1_weighted"].score_biodiversity is None
 
 
-def test_the_reference_must_come_from_the_same_extraction_version(engine):
+@pytest.mark.parametrize("years", [[2025], None])
+def test_the_reference_must_come_from_the_same_extraction_version(engine, years):
     _add(
         engine,
         *_satellite("2024-05", lambda i: 0.8, version="1.0.0"),
@@ -209,8 +212,53 @@ def test_the_reference_must_come_from_the_same_extraction_version(engine):
         *_osm(2025),
         *_species(2025),
     )
-    with pytest.raises(StressScoreError, match="2025 sans satellite_reference"):
-        compute_stress_scores("idf", [2025], engine=engine)
+    if years:
+        with pytest.raises(StressScoreError, match="2025 sans satellite_reference"):
+            compute_stress_scores("idf", years, engine=engine)
+    else:
+        report = compute_stress_scores("idf", engine=engine)
+        assert report.incomplete[2025] == ["satellite_reference"]
+        assert report.computed == []
+    assert _scores(engine) == {}
+
+
+@pytest.mark.parametrize(
+    ("model", "source"),
+    [(SatelliteFeaturesByZone, "satellite"), (OsmFeaturesByZone, "osm")],
+)
+def test_a_source_covering_too_few_zones_makes_the_year_incomplete(seeded, model, source):
+    """Mois satellite `partial` : les zones de la tuile illisible n'ont aucune ligne."""
+    with get_sessionmaker(seeded)() as s:
+        s.execute(
+            delete(model).where(
+                model.bucket_id.in_(["2025", "2025-05"]), model.zone_id.in_(ZONES[:3])
+            )
+        )
+        s.commit()
+    report = compute_stress_scores("idf", engine=seeded)
+    assert report.computed == []
+    assert report.incomplete[2025] == [f"{source} (75.0% des zones)"]
+
+
+def test_a_few_missing_zones_are_tolerated(seeded, monkeypatch):
+    """Une zone OSM en échec définitif (ADR-010) ne bloque pas l'année."""
+    monkeypatch.setattr(job, "MIN_COVERAGE", 0.9)  # 11 zones sur 12
+    with get_sessionmaker(seeded)() as s:
+        s.execute(delete(OsmFeaturesByZone).where(OsmFeaturesByZone.zone_id == "z05"))
+        s.commit()
+    assert compute_stress_scores("idf", engine=seeded).computed == [2025]
+    scores = _scores(seeded)
+    assert len(scores) == len(ZONES)
+    # Pression humaine tirée du seul NDBI satellite, constant ici.
+    assert scores["z05", "m1_weighted"].score_human_pressure == 0
+
+
+def test_species_may_cover_few_zones(seeded):
+    """Sans observation, une zone n'a pas de ligne : ce n'est pas une source incomplète."""
+    with get_sessionmaker(seeded)() as s:
+        s.execute(delete(SpeciesFeaturesByZone).where(SpeciesFeaturesByZone.zone_id != "z11"))
+        s.commit()
+    assert compute_stress_scores("idf", engine=seeded).computed == [2025]
 
 
 def test_methods_are_stored_side_by_side(seeded):
@@ -240,9 +288,30 @@ def test_a_single_year_with_a_missing_source_is_refused_before_any_run(seeded):
     assert _runs(seeded) == []
 
 
-def test_nothing_to_compute_is_an_error(engine):
-    with pytest.raises(StressScoreError, match="aucun mois de mai"):
-        compute_stress_scores("idf", engine=engine)
+def test_no_complete_year_is_a_warning_not_an_error(engine, caplog):
+    assert compute_stress_scores("idf", engine=engine).incomplete == {}  # aucun mois de mai
+    _add(engine, *_satellite("2025-05", lambda i: 0.8))
+    report = compute_stress_scores("idf", engine=engine)
+
+    assert report.incomplete == {2025: ["osm", "satellite_reference", "species"]}
+    events = [r for r in caplog.records if r.event == "stress_scores.nothing_to_compute"]
+    assert [r.levelname for r in events] == ["WARNING", "WARNING"]
+    assert _runs(engine) == []
+
+
+def test_the_scheduled_job_exits_0_when_no_year_is_complete(engine, monkeypatch):
+    """Sinon l'unité systemd passerait en échec tous les mois."""
+    monkeypatch.setattr(
+        definitions,
+        "compute_stress_scores",
+        lambda **kwargs: compute_stress_scores(**kwargs, engine=engine),
+    )
+    _add(engine, *_satellite("2025-05", lambda i: 0.8))
+    args = build_parser().parse_args(["compute_stress_scores_monthly"])
+    args._run(args)  # pas de SystemExit
+
+
+def test_a_missing_grid_is_an_error(engine):
     with pytest.raises(StressScoreError, match="generate_h3_grid"):
         compute_stress_scores("unknown", engine=engine)
 

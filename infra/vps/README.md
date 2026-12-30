@@ -768,7 +768,8 @@ Planifié par le registre : `compute_stress_scores_monthly`, **le 20 de chaque m
 heure de Paris**, sur l'AOI `idf`. Le score est annuel : la plupart des runs ne font rien, le
 passage mensuel sert à calculer une année dès qu'elle est complète et à refaire celles dont une
 source a changé. Une année incomplète est signalée dans les logs
-(`stress_scores.incomplete_years`), ce n'est pas un échec.
+(`stress_scores.incomplete_years`), ce n'est pas un échec, même si aucune ne l'est encore
+(`stress_scores.nothing_to_compute`).
 
 Les espèces viennent de `compute_species_features_by_zone`, qui n'a **pas de timer** : sans ce
 lancement à la main après le run GBIF de décembre, l'année n'est jamais complète.

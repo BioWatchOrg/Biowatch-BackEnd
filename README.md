@@ -196,7 +196,7 @@ uv run biowatch-jobs compute_stress_scores --aoi idf               # toutes les 
 uv run biowatch-jobs compute_stress_scores --aoi idf --year 2025   # une seule
 ```
 Une année est complète quand elle a OSM, le satellite de mai, celui de mai de l'année
-précédente et les espèces. Relancer la commande ne refait que les années dont une source ou une
+précédente et les espèces, et qu'OSM et le satellite couvrent au moins 95 % des zones. Relancer la commande ne refait que les années dont une source ou une
 formule a changé. Les sources lues et les bornes de normalisation sont dans
 `job_runs.output_ref`. Ordre de grandeur (IDF, données simulées, Mac) : 8 s par année.
 En prod, `compute_stress_scores_monthly` tourne le 20 de chaque mois.
